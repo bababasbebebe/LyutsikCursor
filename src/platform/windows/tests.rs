@@ -1,5 +1,6 @@
 //! Integration bench. Only a private RegLoadAppKey file is writable.
-//! The real desktop mouse is never driven. ULW timings use a hidden pet window.
+//! ULW timings use a hidden pet window. The separate desktop_seams test
+//! reads the pointer inside the guarded foreground window of gait_seams.py.
 use super::settings::Hive;
 use super::*;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -183,6 +184,76 @@ fn desktop_restarts() {
             "restart {i} enabled={} startup=0 size={size} tray=1 panel_hidden=1 width {width}",
             i != 4
         );
+    }
+}
+
+#[test]
+#[ignore = "Interactive desktop, guarded real cursor path from tools/gait_seams.py"]
+fn desktop_seams() {
+    use lyutsik::{
+        animation::Act,
+        model::Model,
+        render::{Canvas, GROUND_Y},
+    };
+    let hive = Hive::open();
+    unsafe {
+        let host = FindWindowW(w!("LyutsikRust.TestWalk"), null());
+        assert!(!host.is_null());
+        let mut app = App::create(hive.0, BENCH).expect("App::create");
+        let canvas = Canvas::for_model(&Model::new(app.profile.shape));
+        let mut crossings = 0;
+        let mut frames = 0;
+        let mut was_right = false;
+        let mut previous: Option<(f32, f32, f64)> = None;
+        let mut end = 8.;
+        let mut worst = 0_f32;
+        while app.now() < end {
+            drain(&mut app);
+            assert_eq!(GetForegroundWindow(), host);
+            let now = app.now();
+            let (p, mut screen) = app.overlay.cursor(now, 85).expect("visible desktop");
+            // Only the two rectangles and secondary DPI are supplied by the
+            // fixture. Keep the actual pointer, Raw Input, clock, HWND and DIB.
+            let middle = (screen.left + screen.right) / 2;
+            let right = p.x >= middle;
+            let mixed = p.y >= (screen.top + screen.bottom) / 2;
+            if right {
+                screen.left = middle;
+                if mixed {
+                    screen.scale = if screen.scale < 1.6 { 1.70 } else { 0.85 };
+                }
+            } else {
+                screen.right = middle;
+            }
+            let (period, act) = app.overlay.advance(now, p, screen, &mut app.mouse);
+            assert!(period < 0.1 && matches!(act, Act::Idle | Act::Walk | Act::Run));
+            let width = app.overlay.visible_width();
+            assert_eq!(width, canvas.dimensions(screen.scale).0 as i32);
+            let m = app.overlay.motion();
+            if let Some((x, y, t)) = previous {
+                let delta = (m.x - x).hypot((m.y - y) / GROUND_Y) / (m.length * screen.scale);
+                assert!(
+                    delta <= 5.61 * (now - t) as f32 + 0.001,
+                    "body discontinuity {delta}"
+                );
+                worst = worst.max(delta);
+            }
+            if right != was_right {
+                assert_eq!(mixed, crossings >= 2);
+                assert!(m.gait.active && !matches!(act, Act::Idle));
+                println!("cross t={now:.4} right={right} mixed={mixed} k={:.4} width={width} act={act:?} speed={:.4}", screen.scale,m.speed());
+                crossings += 1;
+                if crossings == 4 {
+                    end = now + 0.65;
+                }
+            }
+            was_right = right;
+            previous = Some((m.x, m.y, now));
+            frames += 1;
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        assert_eq!(crossings, 4);
+        println!("{} {frames} frames, {crossings} logical crossings, max ground step {worst:.5}L, focus retained, only locomotion and idle",app.profile.name);
     }
 }
 

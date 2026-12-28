@@ -15,6 +15,8 @@ use raster::Raster;
 pub use scale::Scaler;
 
 pub const MAX_NATIVE: f32 = 1.6;
+/// Orthographic scale of a world-space displacement along the camera's ground axis.
+pub const GROUND_Y: f32 = 0.42;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Canvas {
@@ -83,7 +85,7 @@ fn view(p: V, s: f32, c: f32) -> V {
     let y = p.x * s + p.y * c;
     V::new(
         p.x * c - p.y * s,
-        y * 0.42 + p.z * 0.9075,
+        y * GROUND_Y + p.z * 0.9075,
         p.z * 0.42 - y * 0.9075,
         p.w,
     )

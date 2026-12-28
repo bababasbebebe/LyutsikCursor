@@ -67,12 +67,11 @@ impl Overlay {
         self.scaler = Scaler::default();
     }
 
-    pub fn tick(&mut self, now: f64, percent: u32, mouse: &mut Mouse) -> f64 {
+    pub(super) fn cursor(&mut self, now: f64, percent: u32) -> Result<(Pointer, Screen), f64> {
         let mut p = POINT::default();
         if unsafe { GetCursorPos(&mut p) } == 0 {
-            self.hide(mouse);
             self.next_check = 0.;
-            return 0.5;
+            return Err(0.5);
         }
         let monitor = unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) };
         if monitor != self.monitor || now >= self.next_check {
@@ -81,8 +80,7 @@ impl Overlay {
                 ..Default::default()
             };
             if monitor.is_null() || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
-                self.hide(mouse);
-                return 0.5;
+                return Err(0.5);
             }
             self.bounds = info.rcMonitor;
             let (mut dx, mut dy) = (96, 96);
@@ -90,17 +88,15 @@ impl Overlay {
                 dx = 96
             }
             let scale = percent as f32 * 0.01 * (dx as f32 / 96.).clamp(0.75, 3.);
-            if monitor != self.monitor || self.scale != scale {
-                self.monitor = monitor;
-                self.scale = scale;
-                self.sim = Runtime::new(self.model);
-            }
+            // Screen changes are part of the continuous pointer stream. Motion
+            // rebases its scale and contact coordinates without a fresh spawn.
+            self.monitor = monitor;
+            self.scale = scale;
             self.blocked = unsafe { full_screen(self.bounds) };
             self.next_check = now + 0.4;
         }
         if self.blocked {
-            self.hide(mouse);
-            return 0.4;
+            return Err(0.4);
         }
         let r = self.bounds;
         let s = Screen {
@@ -110,13 +106,32 @@ impl Overlay {
             bottom: r.bottom,
             scale: self.scale,
         };
-        let event = self
-            .sim
-            .step(now, Pointer { x: p.x, y: p.y }, s, mouse.poll());
-        if event.redraw && !self.submit() {
+        Ok((Pointer { x: p.x, y: p.y }, s))
+    }
+
+    pub fn tick(&mut self, now: f64, percent: u32, mouse: &mut Mouse) -> f64 {
+        match self.cursor(now, percent) {
+            Ok((p, s)) => self.advance(now, p, s, mouse).0,
+            Err(wait) => {
+                self.hide(mouse);
+                wait
+            }
+        }
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        now: f64,
+        p: Pointer,
+        s: Screen,
+        mouse: &mut Mouse,
+    ) -> (f64, lyutsik::animation::Act) {
+        let event = self.sim.step(now, p, s, mouse.poll());
+        let act = event.action.act;
+        if event.redraw && !self.submit(s.scale) {
             self.hide(mouse);
             self.clear_surface();
-            return 0.5;
+            return (0.5, act);
         }
         if !self.showing {
             // A launcher can set STARTF_USESHOWWINDOW=SW_HIDE. Show the
@@ -134,10 +149,10 @@ impl Overlay {
                     && IsWindowVisible(self.window) != 0
             };
             if !self.showing {
-                return 0.5;
+                return (0.5, act);
             }
         }
-        mouse.deadline(event.period)
+        (mouse.deadline(event.period), act)
     }
     fn clear_surface(&mut self) {
         unsafe {
@@ -146,8 +161,8 @@ impl Overlay {
         self.dib = None;
     }
 
-    fn submit(&mut self) -> bool {
-        let (w, h) = self.canvas.dimensions(self.scale);
+    fn submit(&mut self, scale: f32) -> bool {
+        let (w, h) = self.canvas.dimensions(scale);
         if self.dib.as_ref().is_none_or(|d| (d.w, d.h) != (w, h)) {
             self.clear_surface();
             self.dib = Surface::new(w, h);
@@ -162,14 +177,19 @@ impl Overlay {
         };
         let m = &self.sim.motion;
         self.painter
-            .draw(&self.sim.pose, m.angle, self.sim.eye, self.scale);
+            .draw(&self.sim.pose, m.angle, self.sim.eye, scale);
         dib.copy(&self.painter, &mut self.scaler);
         let pos = POINT {
-            x: (m.x - self.canvas.x * self.scale).round() as i32,
-            y: (m.y - self.canvas.y * self.scale).round() as i32,
+            x: (m.x - self.canvas.x * scale).round() as i32,
+            y: (m.y - self.canvas.y * scale).round() as i32,
         };
         dib.present(self.window, pos)
     }
+    #[cfg(test)]
+    pub(super) fn motion(&self) -> &lyutsik::motion::Motion {
+        &self.sim.motion
+    }
+
     #[cfg(test)]
     pub(super) fn visible_width(&self) -> i32 {
         unsafe {
@@ -189,7 +209,6 @@ impl Overlay {
             x: (800. + 340. * (4. * t).sin()) as i32,
             y: (510. + 140. * (5. * t).sin()) as i32,
         };
-        self.scale = scale;
         self.sim.step(
             time,
             px,
@@ -202,7 +221,7 @@ impl Overlay {
             },
             None,
         );
-        self.submit()
+        self.submit(scale)
     }
 }
 impl Drop for Overlay {

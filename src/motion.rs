@@ -1,7 +1,18 @@
-//! Baseline follow. All positions are in physical pixels except for the local rig.
-use crate::{animation::Act, behavior::Action, input::Pointer, model::Model, render::project};
+//! Cursor, body and contacts live in one ground plane. The renderer projects
+//! its second axis onto the shorter vertical axis of the screen.
+mod gait;
+use crate::{
+    animation::Act,
+    input::Pointer,
+    maths::{ease, V},
+    model::Model,
+    render::{project, GROUND_Y},
+};
+use gait::Placement;
+pub use gait::{Foot, Gait};
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
-#[derive(Clone, Copy)]
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
     pub left: i32,
     pub top: i32,
@@ -10,17 +21,71 @@ pub struct Screen {
     pub scale: f32,
 }
 
+impl Screen {
+    // Limit only the destination. Clamping the turning reference would
+    // change the heading on reaching the top or a corner.
+    fn contain(self, point: V, length: f32) -> V {
+        let w = (self.right - self.left) as f32;
+        let h = (self.bottom - self.top) as f32;
+        let side = (0.50 * length).min(w * 0.45);
+        let top = self.top as f32 + (0.93 * length).min(h * 0.70);
+        let bottom = self.bottom as f32 - (0.24 * length).min(h * 0.25);
+        V::xyz(
+            point
+                .x
+                .clamp(self.left as f32 + side, self.right as f32 - side),
+            point.y.clamp(-bottom / GROUND_Y, -top / GROUND_Y),
+            0.,
+        )
+    }
+}
+
+fn ground(p: Pointer) -> V {
+    V::xyz(p.x as f32, -(p.y as f32) / GROUND_Y, 0.)
+}
+
+fn norm(v: V) -> f32 {
+    v.dot(v).sqrt()
+}
+
+fn direction(theta: f32) -> V {
+    let (sin, cos) = theta.sin_cos();
+    V::xyz(cos, sin, 0.)
+}
+
+/// Short signed difference, including the seam between -PI and PI.
+pub fn angle_difference(to: f32, from: f32) -> f32 {
+    (to - from + PI).rem_euclid(TAU) - PI
+}
+
+// Limits in body lengths and radians per second, independent of DPI.
+const TOP_SPEED: f32 = 5.6;
+const ACCELERATION: f32 = 18.;
+const BRAKING: f32 = 26.;
+const MAX_TURN: f32 = 7.6;
+const TURN_ACCELERATION: f32 = 64.;
+
 pub struct Motion {
+    /// Origin shown in physical pixels, including the small lunge of a strike.
     pub x: f32,
     pub y: f32,
     pub angle: f32,
+    /// Projected length from the nose to the base of the tail at unit scale.
     pub length: f32,
-    reach: f32,
-    target: f32,
-    phase: f32,
-    fast: bool,
-    following: bool,
     pub last: Option<Pointer>,
+    // Ground positions in physical pixels before projection. The pointer
+    // pulls a point at nose distance, allowing short movements within reach.
+    root: V,
+    lead: V,
+    aim: V,
+    reference: V,
+    quiet: f32,
+    reach: f32,
+    velocity: V,
+    omega: f32,
+    screen: Option<Screen>,
+    lunge: f32,
+    pub gait: Gait,
 }
 
 impl Motion {
@@ -31,71 +96,175 @@ impl Motion {
             x: 0.,
             y: 0.,
             angle: -FRAC_PI_4,
-            target: -FRAC_PI_4,
-            phase: 0.,
-            fast: false,
-            following: false,
-            length: (d.x * d.x + d.y * d.y).sqrt(),
-            reach: home.nose.x,
+            length: d.x.hypot(d.y),
             last: None,
+            root: V::default(),
+            lead: V::default(),
+            aim: V::default(),
+            reference: V::default(),
+            quiet: 0.,
+            reach: home.nose.x,
+            velocity: V::default(),
+            omega: 0.,
+            screen: None,
+            lunge: 0.,
+            gait: Gait::new(&home),
         }
     }
 
-    pub fn follow(&mut self, dt: f32, p: Pointer, s: Screen, a: &mut Action) {
-        let first = self.last.is_none();
-        let k = s.scale;
-        if first {
-            if (s.right - p.x) as f32 > self.length * k && ((p.x - s.left) as f32) < self.length * k
-            {
-                self.target = -3. * FRAC_PI_4;
+    pub fn speed(&self) -> f32 {
+        norm(self.velocity)
+    }
+
+    pub fn turn_rate(&self) -> f32 {
+        self.omega
+    }
+
+    pub fn moving(&self) -> bool {
+        self.velocity.dot(self.velocity) > 0. || self.omega != 0.
+    }
+
+    pub(crate) fn screen_changed(&self, screen: Screen) -> bool {
+        self.screen != Some(screen)
+    }
+
+    fn set_screen(&mut self, p: Pointer, s: Screen) {
+        if let (Some(old), Some(last)) = (self.screen.replace(s), self.last) {
+            // Only the units change. Preserve facing, fractional stride and
+            // world contacts across a seam, including a change of DPI.
+            if p == last && !self.moving() && !self.gait.active {
+                // A stationary DPI or layout notification only invalidates
+                // the surface. Keep a seated or sleeping cat at rest.
+                self.root = s.contain(self.root, self.length * s.scale);
+                self.lead = self.root;
+                self.aim = direction(self.angle);
+                self.reference = ground(p);
+            } else if old.scale != s.scale {
+                let cursor = ground(last);
+                self.lead = cursor + (self.lead - cursor) * (s.scale / old.scale);
             }
-            self.angle = self.target;
-        }
-        if let Some(prev) = self.last {
-            if p != prev && !a.striking() {
-                self.following = true;
-                self.target = (-(p.y - prev.y) as f32 * 1.6).atan2((p.x - prev.x) as f32);
-            }
-        }
-        self.last = Some(p);
-        let delta = (self.target - self.angle + PI).rem_euclid(TAU) - PI;
-        self.angle += (delta * (1. - (-dt * 16.).exp())).clamp(-8. * dt, 8. * dt);
-        self.angle = (self.angle + PI).rem_euclid(TAU) - PI;
-        let (sn, cs) = self.angle.sin_cos();
-        let reach = (self.reach - if a.striking() { 6. } else { 0. }) * k;
-        let margin = (0.5 * self.length * k).min((s.right - s.left) as f32 * 0.45);
-        let top = s.top as f32 + (110. * k).min((s.bottom - s.top) as f32 * 0.7);
-        let goal_x =
-            (p.x as f32 - cs * reach).clamp(s.left as f32 + margin, s.right as f32 - margin);
-        let goal_y =
-            (p.y as f32 + sn * reach * 0.42).clamp(top, top.max(s.bottom as f32 - 24. * k));
-        let dx = goal_x - self.x;
-        let dy = goal_y - self.y;
-        let dist = (dx * dx + dy * dy).sqrt() / k;
-        if first || dist > 1800. {
-            self.x = goal_x;
-            self.y = goal_y;
             return;
         }
-        let weight = 1. - (-dt * if a.striking() { 26. } else { 11. }).exp();
-        self.x += dx * weight;
-        self.y += dy * weight;
-        let speed = dist * 11.;
-        // A paw strike briefly shortens the reach. Undoing that offset is
-        // part of the strike recovery and must never start a walking cycle.
-        if a.striking() || speed <= 23. || a.idle >= 0.45 {
-            self.following = false;
+        let size = self.length * s.scale;
+        if ((p.x - s.left) as f32) < size && (s.right - p.x) as f32 > size {
+            self.angle = -3. * FRAC_PI_4;
         }
-        if self.following {
-            self.fast = speed > if self.fast { 195. } else { 270. };
-            let (act, hz, period) = if self.fast {
-                (Act::Run, (speed / 170.).clamp(2.1, 3.35), 1. / 2.6)
-            } else {
-                (Act::Walk, (speed / 90.).clamp(1.05, 2.2), 0.625)
-            };
-            self.phase = (self.phase + dt * hz).fract();
-            a.act = act;
-            a.time = self.phase * period;
+        self.aim = direction(self.angle);
+        self.reference = ground(p);
+        self.lead = self.reference - self.aim * (self.reach * s.scale);
+        self.root = s.contain(self.lead, size);
+    }
+
+    fn track(&mut self, cursor: V, s: Screen) {
+        let reach = self.reach * s.scale;
+        let offset = cursor - self.lead;
+        let distance = norm(offset);
+        if distance > reach {
+            self.lead = cursor - offset * (reach / distance);
         }
+        let delta = cursor - self.reference;
+        // A single-pixel tremor wakes the cat but does not redirect its body.
+        // Accumulating from the last accepted sample preserves a slow sweep.
+        if delta.x.hypot(delta.y * GROUND_Y) >= 1.5 && distance > reach * 0.24 {
+            self.reference = cursor;
+            self.aim = offset * distance.recip();
+        }
+    }
+
+    fn advance(&mut self, dt: f32, s: Screen) {
+        let length = self.length * s.scale;
+        let offset = (s.contain(self.lead, length) - self.root) * length.recip();
+        let distance = norm(offset);
+        let mut target = self.aim;
+        if distance > 0.6 {
+            // On a long chase face the path first and the cursor on arrival.
+            target = target.mix(offset * distance.recip(), ease((distance - 0.6) * 0.8));
+        }
+        let mut yaw = angle_difference(target.y.atan2(target.x), self.angle);
+        // Keep turning the same way through a near-exact about-face.
+        if yaw.abs() > PI - 0.03 && self.omega.abs() > 0.3 {
+            yaw = yaw.abs().copysign(self.omega);
+        }
+        let desired = (yaw * 15.).clamp(-MAX_TURN, MAX_TURN);
+        let step = TURN_ACCELERATION * dt;
+        self.omega += (desired - self.omega).clamp(-step, step);
+        if yaw.abs() < 0.003 && self.omega.abs() < 0.05 {
+            self.omega = 0.;
+        }
+        self.angle = angle_difference(self.angle + self.omega * dt, 0.);
+
+        let turn_limit = ease(1. - yaw.abs() / 1.5);
+        // Reserve this tick's trapezoidal travel before budgeting the
+        // remaining braking distance. Using sqrt(2*a*d) alone would make
+        // a sprint overshoot the cursor and reverse for the last few pixels.
+        let half = 0.5 * dt * BRAKING;
+        let available = (distance - self.speed() * (0.5 * dt)).max(0.);
+        let stop = (2. * BRAKING * available + half * half).sqrt() - half;
+        let speed = TOP_SPEED.min(distance * 11.).min(stop.max(0.));
+        let target_v = if distance > 0.003 {
+            offset * (turn_limit * speed / distance)
+        } else {
+            V::default()
+        };
+        let braking = self.velocity.dot(target_v - self.velocity) < 0.
+            && self.velocity.dot(self.velocity) > (dt * BRAKING).powi(2);
+        let limit = dt * if braking { BRAKING } else { ACCELERATION };
+        let dv = target_v - self.velocity;
+        let old = self.velocity;
+        let dv_len = norm(dv);
+        self.velocity = if dv_len <= limit {
+            target_v
+        } else {
+            old + dv * (limit / dv_len)
+        };
+        let travel = (old + self.velocity) * (0.5 * dt);
+        self.root += travel * length;
+        self.gait.step(
+            Placement {
+                root: self.root,
+                angle: self.angle,
+                scale: s.scale,
+                length: self.length,
+            },
+            travel * self.length,
+            self.omega * dt,
+            dt,
+        );
+    }
+
+    pub(crate) fn follow(&mut self, dt: f32, p: Pointer, s: Screen, striking: bool) {
+        if self.screen.is_none() {
+            self.set_screen(p, s);
+        }
+        // A sample (including its monitor) becomes known only at its timestamp.
+        // Rewriting the prior interval by interpolating to the new sample would
+        // give a 30 Hz display an artificial head start on every footfall.
+        let steps = ((dt * 120. - 0.0001).ceil() as usize).max(1);
+        let h = dt / steps as f32;
+        for _ in 1..steps {
+            self.advance(h, self.screen.unwrap());
+        }
+        if self.screen_changed(s) {
+            self.set_screen(p, s);
+        }
+        let last = self.last.replace(p).unwrap_or(p);
+        self.quiet += dt;
+        if p != last {
+            if self.quiet >= 0.20 {
+                self.reference = ground(last);
+            }
+            self.quiet = 0.;
+            self.track(ground(p), s);
+        }
+        self.advance(h, s);
+        // Keep the strike reach separate from locomotion and step distance.
+        let lunge = if striking { 6. } else { 0. };
+        self.lunge += (lunge - self.lunge) * (1. - (-26. * dt).exp());
+        if self.lunge < 0.001 {
+            self.lunge = 0.;
+        }
+        let pos = self.root + direction(self.angle) * (self.lunge * s.scale);
+        self.x = pos.x;
+        self.y = -pos.y * GROUND_Y;
     }
 }

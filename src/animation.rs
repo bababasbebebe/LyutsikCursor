@@ -1,7 +1,48 @@
 //! Procedural joint targets from Home's pose.rs. X is forward, Y is the
 //! animal's left, Z is up. Body heading and camera projection happen later.
-use crate::maths::{ease, V};
+use crate::{
+    behavior::Action,
+    maths::{ease, V},
+    model::{Frame, Model},
+    motion::{Gait, Motion},
+};
 use std::f32::consts::{PI, TAU};
+
+const WALK_HZ: f32 = 1.6;
+const RUN_HZ: f32 = 2.6;
+
+pub(crate) fn stride(gait: &Gait) -> (Act, f32) {
+    if gait.running {
+        (Act::Run, gait.phase / RUN_HZ)
+    } else {
+        (Act::Walk, gait.phase / WALK_HZ)
+    }
+}
+
+/// Motion supplies the distance clock and four constraints. Only apply them
+/// after local pose blending, so even the first stance frame has no slip.
+pub(crate) fn animate(
+    frame: &mut Frame,
+    model: &Model,
+    motion: &Motion,
+    action: Action,
+    blend: f32,
+) {
+    let gait = &motion.gait;
+    let next = model.articulate(
+        action.act,
+        action.time,
+        motion.angle.cos() < 0.,
+        gait.shoulders,
+        gait.tail,
+    );
+    frame.blend(&next, blend);
+    if gait.active && matches!(action.act, Act::Idle | Act::Walk | Act::Run) {
+        for (i, foot) in gait.feet.iter().enumerate() {
+            frame.place_paw(i, foot.heel, foot.yaw, model.shape.paws);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
@@ -288,8 +329,8 @@ impl Pose {
             }
             Act::Sit => p.sit(t, side),
             Act::Nap => p.nap(side),
-            Act::Walk => p.walk((t * 1.6).fract()),
-            Act::Run => p.run((t * 2.6).fract()),
+            Act::Walk => p.walk((t * WALK_HZ).fract()),
+            Act::Run => p.run((t * RUN_HZ).fract()),
             Act::LeftPaw | Act::RightPaw | Act::BothPaws => p.strike(act, t),
             Act::Stretch => p.stretch(t),
         }

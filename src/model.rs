@@ -6,6 +6,8 @@ use crate::profile::Shape;
 
 pub const COUNT: usize = 75;
 const TAIL_SEGMENTS: usize = 18;
+const LEG_BONES: usize = 6;
+const LEGS: usize = COUNT - TAIL_SEGMENTS - 4 * LEG_BONES;
 const UP: V = V::xyz(0.0, 0.0, 1.0);
 
 #[repr(i32)]
@@ -86,6 +88,38 @@ impl Default for Frame {
 }
 
 impl Frame {
+    /// Heel landmark shared by the simulator, painter and contact measurements.
+    pub fn paw(&self, index: usize) -> V {
+        let b = &self.bones[LEGS + index * LEG_BONES + 2];
+        debug_assert_eq!((b.id, b.paw), (Part::Paw as i32, index as i32));
+        b.a
+    }
+
+    /// Solve the distal leg from the *blended* shoulder/hip to a ground
+    /// constraint. Mixing the old heel back into the solution would cause slip.
+    pub(crate) fn place_paw(&mut self, index: usize, heel: V, yaw: f32, scale: f32) {
+        let start = LEGS + index * LEG_BONES;
+        let leg = &mut self.bones[start..start + LEG_BONES];
+        let joint = leg[0].a;
+        let bend = if index < 2 { -2. } else { 4. };
+        let knee =
+            joint.mix(heel, 0.52) + V::xyz(bend * (1. + 0.14 * (heel.z - 5.).max(0.)), 0., 0.);
+        let (s, c) = yaw.sin_cos();
+        let forward = V::xyz(c, s, 0.) * scale;
+        let side = V::xyz(-s, c, 0.) * scale;
+        let pad = heel + forward * 3.2;
+        leg[0].b = knee.with_w(leg[0].b.w);
+        leg[1].a = knee.with_w(leg[1].a.w);
+        leg[1].b = heel.with_w(leg[1].b.w);
+        leg[2].a = heel.with_w(leg[2].a.w);
+        leg[2].b = pad.with_w(leg[2].b.w);
+        for (toe, bone) in [-1_f32, 0., 1.].into_iter().zip(&mut leg[3..]) {
+            let end = pad + forward * (6. - toe.abs()) + side * (toe * 5.) - UP * (2. * scale);
+            bone.a = pad.with_w(bone.a.w);
+            bone.b = end.with_w(bone.b.w);
+        }
+    }
+
     /// Mix in local coordinates so a change of heading cannot shrink the body.
     pub fn blend(&mut self, other: &Self, weight: f32) {
         if weight <= 0.0 {
@@ -145,15 +179,37 @@ impl Model {
     /// The time argument is in seconds. Walking cycles take 0.625 s and
     /// running cycles 1/2.6 s. The left flag selects the resting gaze and tail.
     pub fn sample(&self, act: Act, t: f32, left: bool) -> Frame {
+        self.articulate(act, t, left, 0., 0.)
+    }
+
+    pub(crate) fn articulate(
+        &self,
+        act: Act,
+        t: f32,
+        left: bool,
+        shoulders: f32,
+        tail: f32,
+    ) -> Frame {
         let time = t.max(0.0);
         let mut p = Pose::sample(act, time, left);
         self.fit(&mut p);
+        if matches!(act, Act::Walk | Act::Run | Act::Idle) {
+            // The head leads into a turn, the chest and tail follow with
+            // separate time constants. All offsets are in the local rig.
+            p.chest.y -= 2. * shoulders;
+            p.head.y += 4. * shoulders;
+            p.yaw += 0.31 * shoulders;
+            p.roll -= 0.12 * shoulders;
+            p.tail_side += 0.74 * tail;
+            p.tail_side_curl += 0.10 * tail;
+        }
         let mut rig = Rig {
             frame: Frame::default(),
             next: 0,
         };
         rig.body(self, &p);
         rig.face(self, &p);
+        debug_assert_eq!(rig.next, LEGS);
         for i in 0..4 {
             rig.leg(self, &p, i);
         }

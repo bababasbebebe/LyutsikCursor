@@ -1,6 +1,6 @@
 //! The desktop and the replay harness share this clock-driven simulation.
 use crate::{
-    animation::Act,
+    animation::{animate, stride},
     behavior::{Action, Behavior},
     input::{Button, Pointer},
     maths::ease,
@@ -40,7 +40,7 @@ impl Runtime {
         let mut a = self.behavior.update(now, moved, button);
         let dt =
             (now - self.last.replace(now).unwrap_or(now - 1. / 60.)).clamp(0.0001, 0.05) as f32;
-        if self.asleep && a.sleeping() {
+        if self.asleep && a.sleeping() && !self.motion.screen_changed(screen) {
             return Tick {
                 action: a,
                 period: 0.25,
@@ -49,12 +49,12 @@ impl Runtime {
         }
         let waking = self.asleep;
         self.asleep = a.sleeping();
-        self.motion.follow(dt, p, screen, &mut a);
-        let pose = self
-            .model
-            .sample(a.act, a.time, self.motion.angle.cos() < 0.);
+        self.motion.follow(dt, p, screen, a.striking());
+        if self.motion.moving() && !a.striking() {
+            (a.act, a.time) = stride(&self.motion.gait);
+        }
         let active = a.striking()
-            || matches!(a.act, Act::Run | Act::Walk)
+            || self.motion.gait.active
             || a.idle < 0.9
             || (5.99..6.9).contains(&a.idle)
             || a.idle >= 35.;
@@ -67,8 +67,11 @@ impl Runtime {
         } else {
             18.
         };
-        self.pose.blend(
-            &pose,
+        animate(
+            &mut self.pose,
+            &self.model,
+            &self.motion,
+            a,
             if self.asleep {
                 1.
             } else {
@@ -96,6 +99,7 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animation::Act;
     use crate::{input::Clicks, profile::Profile};
     const SCREEN: Screen = Screen {
         left: -1600,
