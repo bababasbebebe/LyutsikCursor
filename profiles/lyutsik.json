@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "Люцик",
+  "coat": {
+    "pattern": "tabby",
+    "base": "#BDB9B5",
+    "secondary": "#474247",
+    "light": "#FFF7E8",
+    "eyes": "#FFB124",
+    "inner_ear": "#C69892",
+    "nose": "#BD7063"
+  },
+  "shape": {
+    "length": 1.0,
+    "girth": 1.0,
+    "head": 1.0,
+    "ears": 1.0,
+    "tail": 1.0,
+    "fluff": 1.0,
+    "paws": 1.0,
+    "eyes": 1.0
+  }
+}

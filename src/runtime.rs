@@ -1,0 +1,158 @@
+//! The desktop and the replay harness share this clock-driven simulation.
+use crate::{
+    animation::Act,
+    behavior::{Action, Behavior},
+    input::{Button, Pointer},
+    maths::ease,
+    model::{Frame, Model},
+    motion::{Motion, Screen},
+};
+
+pub struct Runtime {
+    model: Model,
+    behavior: Behavior,
+    last: Option<f64>,
+    asleep: bool,
+    pub pose: Frame,
+    pub motion: Motion,
+    pub eye: f32,
+}
+pub struct Tick {
+    pub action: Action,
+    pub period: f64,
+    pub redraw: bool,
+}
+
+impl Runtime {
+    pub fn new(model: Model) -> Self {
+        Self {
+            model,
+            behavior: Behavior::default(),
+            motion: Motion::new(&model),
+            last: None,
+            pose: Frame::default(),
+            eye: 1.,
+            asleep: false,
+        }
+    }
+    pub fn step(&mut self, now: f64, p: Pointer, screen: Screen, button: Option<Button>) -> Tick {
+        let moved = self.motion.last.is_some_and(|last| last != p);
+        let mut a = self.behavior.update(now, moved, button);
+        let dt =
+            (now - self.last.replace(now).unwrap_or(now - 1. / 60.)).clamp(0.0001, 0.05) as f32;
+        if self.asleep && a.sleeping() {
+            return Tick {
+                action: a,
+                period: 0.25,
+                redraw: false,
+            };
+        }
+        let waking = self.asleep;
+        self.asleep = a.sleeping();
+        self.motion.follow(dt, p, screen, &mut a);
+        let pose = self
+            .model
+            .sample(a.act, a.time, self.motion.angle.cos() < 0.);
+        let active = a.striking()
+            || matches!(a.act, Act::Run | Act::Walk)
+            || a.idle < 0.9
+            || (5.99..6.9).contains(&a.idle)
+            || a.idle >= 35.;
+        let rate = if a.striking() {
+            90.
+        } else if waking || a.idle >= 6. {
+            8.
+        } else if active {
+            37.
+        } else {
+            18.
+        };
+        self.pose.blend(
+            &pose,
+            if self.asleep {
+                1.
+            } else {
+                1. - (-rate * dt).exp()
+            },
+        );
+        let blink = (now % 3.4) as f32 - 2.7;
+        self.eye = (1. - ease(blink / 0.07) * ease((0.18 - blink) / 0.09))
+            * (1. - ease((a.idle - 35.) / 0.27));
+        let period = if self.asleep {
+            0.25
+        } else if active {
+            1. / 60.
+        } else {
+            1. / 30.
+        };
+        Tick {
+            action: a,
+            period,
+            redraw: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{input::Clicks, profile::Profile};
+    const SCREEN: Screen = Screen {
+        left: -1600,
+        top: -900,
+        right: 0,
+        bottom: 0,
+        scale: 0.85,
+    };
+    const P: Pointer = Pointer { x: -500, y: -500 };
+    fn runtime() -> Runtime {
+        Runtime::new(Model::new(Profile::builtin().shape))
+    }
+
+    #[test]
+    fn buttons_order_and_timing() {
+        for (button, act, duration) in [
+            (Button::Left, Act::LeftPaw, 0.425),
+            (Button::Right, Act::RightPaw, 0.425),
+            (Button::Middle, Act::BothPaws, 0.5),
+        ] {
+            let mut r = runtime();
+            assert_eq!(r.step(0., P, SCREEN, Some(button)).action.act, act);
+            assert_eq!(r.step(duration - 0.0001, P, SCREEN, None).action.act, act);
+            assert_eq!(r.step(duration, P, SCREEN, None).action.act, Act::Idle);
+            for n in 1..30 {
+                assert_eq!(
+                    r.step(duration + n as f64 / 60., P, SCREEN, None)
+                        .action
+                        .act,
+                    Act::Idle
+                );
+            }
+        }
+        let mut clicks = Clicks::default();
+        for b in [Button::Right, Button::Left, Button::Middle] {
+            clicks.down(b)
+        }
+        assert_eq!(clicks.take(), Some(Button::Left));
+        assert_eq!(clicks.take(), None);
+    }
+    #[test]
+    fn stationary_sleep_does_not_redraw_and_wakes() {
+        let mut r = runtime();
+        for (time, act) in [
+            (0., Act::Idle),
+            (6., Act::Sit),
+            (35., Act::Nap),
+            (36., Act::Nap),
+        ] {
+            assert_eq!(r.step(time, P, SCREEN, None).action.act, act);
+        }
+        assert_eq!(r.eye, 0.);
+        for n in 1..=240 {
+            assert!(!r.step(36. + n as f64 / 4., P, SCREEN, None).redraw)
+        }
+        let next = r.step(96.01, Pointer { x: P.x + 1, ..P }, SCREEN, None);
+        assert!(next.redraw && next.action.idle == 0.);
+        assert!(r.motion.x < 0. && r.motion.y < 0.);
+    }
+}

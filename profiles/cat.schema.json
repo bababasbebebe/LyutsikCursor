@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Профиль кота v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "$defs": {
+    "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "maxLength": 7 }
+  },
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "\\S",
+      "not": { "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]" }
+    },
+    "coat": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pattern": { "enum": ["tabby", "solid"] },
+        "base": { "$ref": "#/$defs/color" },
+        "secondary": { "$ref": "#/$defs/color" },
+        "light": { "$ref": "#/$defs/color" },
+        "eyes": { "$ref": "#/$defs/color" },
+        "inner_ear": { "$ref": "#/$defs/color" },
+        "nose": { "$ref": "#/$defs/color" }
+      }
+    },
+    "shape": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "length": { "type": "number", "minimum": 0.70, "maximum": 1.15 },
+        "girth":  { "type": "number", "minimum": 0.65, "maximum": 1.15 },
+        "head":   { "type": "number", "minimum": 0.80, "maximum": 1.25 },
+        "ears":   { "type": "number", "minimum": 0.70, "maximum": 1.35 },
+        "tail":   { "type": "number", "minimum": 0.65, "maximum": 1.25 },
+        "fluff":  { "type": "number", "minimum": 0.40, "maximum": 1.20 },
+        "paws":   { "type": "number", "minimum": 0.65, "maximum": 1.20 },
+        "eyes":   { "type": "number", "minimum": 0.80, "maximum": 1.20 }
+      }
+    },
+    "markings": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["chest", "blaze", "front_left", "front_right", "hind_left", "hind_right", "tail_tip"] }
+    }
+  }
+}

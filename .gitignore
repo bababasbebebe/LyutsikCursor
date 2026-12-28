@@ -1,0 +1,7 @@
+/target/
+/out/
+/progress/
+/evidence/
+__pycache__/
+.env
+cat.json

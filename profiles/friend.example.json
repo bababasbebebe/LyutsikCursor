@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Персик",
+  "coat": {
+    "pattern": "solid",
+    "base": "#C9743A",
+    "secondary": "#8D4627",
+    "light": "#FFF4DB",
+    "eyes": "#85AC62"
+  },
+  "shape": {
+    "length": 0.84,
+    "girth": 0.78,
+    "head": 1.08,
+    "ears": 1.18,
+    "tail": 1.08,
+    "fluff": 0.58,
+    "paws": 0.78
+  },
+  "markings": ["chest", "front_left", "front_right", "tail_tip"]
+}
