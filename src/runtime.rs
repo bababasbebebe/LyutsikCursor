@@ -1,7 +1,11 @@
 //! The desktop and the replay harness share this clock-driven simulation.
 use crate::{
     animation::{animate, stride, Act},
-    behavior::{Action, Behavior},
+    behavior::{
+        space::{Change, Space},
+        Action, Behavior,
+    },
+    context::Series,
     input::{Button, Input, Phase, Pointer},
     maths::ease,
     model::{Frame, Model},
@@ -13,6 +17,8 @@ pub struct Runtime {
     model: Model,
     behavior: Behavior,
     reactions: Reactions,
+    series: Series,
+    pub space: Space,
     last: Option<f64>,
     asleep: bool,
     pub pose: Frame,
@@ -20,6 +26,7 @@ pub struct Runtime {
     pub eye: f32,
 }
 pub struct Tick {
+    pub dance_ready: bool,
     pub action: Action,
     pub phase: Phase,
     pub front_pair: Option<Pointer>,
@@ -31,11 +38,14 @@ pub struct Tick {
 
 impl Runtime {
     pub fn new(model: Model) -> Self {
+        let motion = Motion::new(&model);
         Self {
+            space: Space::new(&model, motion.length),
+            series: Series::default(),
             model,
             behavior: Behavior::default(),
             reactions: Reactions::default(),
-            motion: Motion::new(&model),
+            motion,
             last: None,
             pose: Frame::default(),
             eye: 1.,
@@ -66,9 +76,22 @@ impl Runtime {
             _ => None,
         };
         let moved = self.motion.last.is_some_and(|last| last != p);
+        let travel = moved || input.travelled;
+        self.series
+            .tick(now, travel || input.field_changed, input.typing);
+        self.space.prepare(
+            now,
+            travel,
+            input.caret,
+            input.field_changed,
+            &self.motion,
+            screen,
+        );
         let mut a = self.behavior.update(
             now,
-            moved
+            travel
+                || input.caret.is_some()
+                || self.space.travelling()
                 || input.typing
                 || phase != Phase::Free
                 || input.interrupted
@@ -79,6 +102,7 @@ impl Runtime {
             (now - self.last.replace(now).unwrap_or(now - 1. / 60.)).clamp(0.0001, 0.05) as f32;
         if self.asleep && a.sleeping() && !self.motion.screen_changed(screen) {
             return Tick {
+                dance_ready: false,
                 action: a,
                 phase,
                 front_pair: None,
@@ -106,6 +130,11 @@ impl Runtime {
                 dt,
             )
         };
+        let free = !busy && local.is_none() && !self.asleep && !input.held;
+        self.space.choose(now, &self.motion, screen, free);
+        if matches!(self.space.change, Some(Change::Away | Change::Corner)) {
+            a = self.behavior.update(now, true, None);
+        }
         if let Some((act, t)) = local {
             if act == Act::Fall {
                 self.motion.brake(dt, p, screen, t);
@@ -117,8 +146,19 @@ impl Runtime {
             self.motion.tow(dt, p, screen);
             (a.act, a.time) = (Act::Grab, self.motion.gait.phase);
         } else {
+            if let Some(point) = self.space.target() {
+                self.motion.route(point);
+            } else if self.space.change == Some(Change::Return) {
+                self.motion.resume(p, screen);
+            }
             self.motion.follow(dt, p, screen, a.striking());
         }
+        if free {
+            self.space.settle(now, &self.motion, screen);
+        }
+        let dance_ready = self.series.ready(
+            free && self.space.available() && !self.motion.moving() && !self.motion.gait.active,
+        );
         if self.motion.moving() && !a.striking() && phase != Phase::Grab && local.is_none() {
             (a.act, a.time) = stride(&self.motion.gait);
         }
@@ -169,6 +209,7 @@ impl Runtime {
             1. / 30.
         };
         Tick {
+            dance_ready,
             action: a,
             phase,
             front_pair: (phase == Phase::Grab).then_some(p),

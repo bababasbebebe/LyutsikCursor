@@ -1,4 +1,5 @@
 //! One owner and one message pump. Win32 callbacks never borrow the simulation.
+mod background;
 mod mouse;
 mod overlay;
 mod panel;
@@ -135,7 +136,11 @@ impl App {
             ),
             (
                 names.pet,
-                Some(overlay::proc as unsafe extern "system" fn(_, _, _, _) -> _),
+                Some(if names.pet == BENCH.pet {
+                    overlay::test_proc
+                } else {
+                    overlay::proc
+                } as unsafe extern "system" fn(_, _, _, _) -> _),
             ),
         ] {
             let class = WNDCLASSEXW {

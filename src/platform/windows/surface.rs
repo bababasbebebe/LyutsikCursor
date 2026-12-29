@@ -18,6 +18,10 @@ pub struct Surface {
     pub h: usize,
 }
 impl Surface {
+    /// Caller has flushed all GDI commands on the owning thread.
+    pub(super) unsafe fn pixels(&mut self) -> &mut [u32] {
+        std::slice::from_raw_parts_mut(self.bits, self.w * self.h)
+    }
     /// Hit test the presented, scaled DIB. The shadow's maximum alpha is
     /// 56. This image belongs to the pet and never contains desktop pixels.
     pub fn fur(&self, x: i32, y: i32) -> bool {

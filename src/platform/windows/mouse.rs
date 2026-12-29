@@ -22,14 +22,24 @@ pub struct Mouse {
     worker: Option<Worker>,
     window: usize,
     last_request: Option<Instant>,
+    last_baseline: Option<Instant>,
     baseline: bool,
     trace: Option<File>,
     wheel: Wheel,
     shown: Option<Act>,
+    caret: Option<lyutsik::context::Rect>,
+    field_changed: bool,
+    point: Option<Pointer>,
+    travelled: bool,
 }
 const PERIOD: Duration = Duration::from_millis(32);
 const MAX_AGE: Duration = Duration::from_millis(200);
 impl Mouse {
+    pub fn space(&mut self, signal: &str) {
+        if self.trace.is_some() {
+            self.record("space", format_args!("Some({signal})"));
+        }
+    }
     pub fn test_trace(&mut self, path: &std::path::Path) {
         if std::env::var("LYUTSIK_TEST_SIGNALS").as_deref() == Ok("1") {
             self.trace = File::create_new(path.with_extension("signals")).ok();
@@ -94,6 +104,10 @@ impl Mouse {
         self.previous = Some(buttons());
     }
     pub fn reset(&mut self) {
+        self.caret = None;
+        self.field_changed = false;
+        self.point = None;
+        self.travelled = false;
         self.wheel = Wheel::default();
         self.shown = None;
         self.previous = None;
@@ -104,6 +118,7 @@ impl Mouse {
         self.baseline = false;
         self.window = 0;
         self.last_request = None;
+        self.last_baseline = None;
         let old = self.gesture.phase();
         self.gesture.end(false);
         self.transition(old);
@@ -139,12 +154,28 @@ impl Mouse {
         if self.worker.as_ref().is_some_and(|w| w.offer(Some(query))) {
             self.log("request", None);
             self.last_request = Some(query.sent);
+            self.last_baseline = Some(query.sent);
             self.baseline = false;
+        }
+    }
+    // Prime the collapsed range in the focused field while stationary.
+    // The worker expires its private snapshot after two seconds. A baseline
+    // never counts as typing and cannot start a selection gesture.
+    pub fn prime(&mut self) {
+        if self.pending_key.is_none()
+            && !self.gesture.active()
+            && self
+                .last_baseline
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(1350))
+        {
+            self.focus();
+            self.baseline = true;
         }
     }
     fn focus(&mut self) {
         let w = unsafe { GetForegroundWindow() } as usize;
         if w != self.window {
+            self.field_changed = true;
             let old = self.gesture.phase();
             self.window = w;
             self.gesture.invalidate();
@@ -168,6 +199,10 @@ impl Mouse {
                 && q.sent.elapsed() <= MAX_AGE
             {
                 self.log("sample", Some(reply.selection));
+                self.field_changed |= reply.field_changed || reply.selection == Selection::Password;
+                if self.pending_key.is_some_and(|t| q.sent >= t) {
+                    self.caret = reply.caret;
+                }
                 let old = self.gesture.phase();
                 if reply.field_changed {
                     self.gesture.invalidate();
@@ -198,6 +233,7 @@ impl Mouse {
         }
     }
     fn motion(&mut self, p: Pointer) {
+        self.travelled |= self.point.replace(p).is_some_and(|q| q != p);
         let old = self.gesture.phase();
         self.gesture.motion(p);
         self.transition(old);
@@ -224,6 +260,9 @@ impl Mouse {
             self.log("hit", None);
         }
         Input {
+            caret: self.caret.take(),
+            field_changed: std::mem::take(&mut self.field_changed),
+            travelled: std::mem::take(&mut self.travelled),
             wheel: std::mem::take(&mut self.wheel),
             held: held(VK_RBUTTON)
                 || held(VK_MBUTTON)
@@ -436,6 +475,7 @@ fn full_mailbox_does_not_block_frames_or_reanimate_reset_input() {
     m.reset();
     m.down(q);
     late.send(text::Reply {
+        caret: None,
         query,
         selection: Selection::Changed,
         typing: false,

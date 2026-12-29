@@ -1,6 +1,9 @@
 //! One MTA owns every COM reference. Only fixed-size metadata crosses threads.
 //! No join on shutdown: a hung foreign provider must not hold up the pet or exit.
-use lyutsik::input::{Selection, Ticket};
+use lyutsik::{
+    context::Rect,
+    input::{Selection, Ticket},
+};
 use std::{
     ffi::c_void,
     ptr::null_mut,
@@ -10,7 +13,9 @@ use std::{
 use windows_sys::{
     core::GUID,
     Win32::{
-        System::Com::*,
+        Foundation::POINT,
+        Graphics::Gdi::ClientToScreen,
+        System::{Com::*, Ole::*},
         UI::{
             Accessibility::*,
             Controls::{EM_GETPASSWORDCHAR, EM_GETSEL},
@@ -27,6 +32,7 @@ pub struct Query {
     pub sent: Instant,
 }
 pub struct Reply {
+    pub caret: Option<Rect>,
     pub query: Query,
     pub selection: Selection,
     pub typing: bool,
@@ -66,6 +72,7 @@ impl Worker {
                             continue;
                         }
                         let mut reply = Reply {
+                            caret: None,
                             query,
                             selection: Selection::Lost,
                             typing: false,
@@ -131,6 +138,9 @@ struct Range {
     clone_range: Get,
     compare: unsafe extern "system" fn(Raw, Raw, *mut i32) -> i32,
     endpoints: unsafe extern "system" fn(Raw, i32, Raw, i32, *mut i32) -> i32,
+    expand: unsafe extern "system" fn(Raw, i32) -> i32,
+    skip: [usize; 3],
+    rectangles: unsafe extern "system" fn(Raw, *mut *mut SAFEARRAY) -> i32,
 }
 struct Com<V>(*mut *const V);
 impl<V> Com<V> {
@@ -162,6 +172,71 @@ type Client = Com<Automation>;
 enum Bounds {
     Native(usize, u32, u32),
     Provider(Com<Range>),
+}
+
+// Only ask for geometry after the password and collapsed-selection checks.
+// Expand a clone to one cell: a zero-width range may have no rectangles.
+impl Bounds {
+    fn caret(&self) -> Option<Rect> {
+        unsafe {
+            let mut info = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            if GetGUIThreadInfo(0, &mut info) != 0
+                && !info.hwndCaret.is_null()
+                && info.hwndCaret == info.hwndFocus
+            {
+                let r = info.rcCaret;
+                let mut p = POINT {
+                    x: r.left,
+                    y: r.top,
+                };
+                if r.bottom > r.top && ClientToScreen(info.hwndCaret, &mut p) != 0 {
+                    return Some(Rect::new(
+                        p.x,
+                        p.y,
+                        p.x + (r.right - r.left).max(1),
+                        p.y + (r.bottom - r.top),
+                    ));
+                }
+            }
+            let Self::Provider(range) = self else {
+                return None;
+            };
+            let cell = Com::<Range>::get(|p| (range.table().clone_range)(range.raw(), p))?;
+            if (cell.table().expand)(cell.raw(), TextUnit_Character) < 0 {
+                return None;
+            }
+            let mut a = null_mut();
+            if (cell.table().rectangles)(cell.raw(), &mut a) < 0 || a.is_null() {
+                return None;
+            }
+            let mut v = [0f64; 4];
+            let mut lo = 0;
+            let mut hi = 0;
+            let valid = SafeArrayGetDim(a) == 1
+                && SafeArrayGetElemsize(a) == 8
+                && SafeArrayGetLBound(a, 1, &mut lo) >= 0
+                && SafeArrayGetUBound(a, 1, &mut hi) >= 0
+                && hi.checked_sub(lo) == Some(3)
+                && v.iter_mut().enumerate().all(|(i, f)| {
+                    SafeArrayGetElement(a, &(lo + i as i32), (f as *mut f64).cast()) >= 0
+                        && f.is_finite()
+                        && f.abs() < 1e7
+                });
+            SafeArrayDestroy(a);
+            let [x, y, w, h] = v;
+            (valid && w >= 0. && h > 0.).then(|| {
+                Rect::new(
+                    x.floor() as i32,
+                    y.floor() as i32,
+                    (x + w.max(1.)).ceil() as i32,
+                    (y + h).ceil() as i32,
+                )
+            })
+        }
+    }
 }
 
 fn native_edit() -> Option<Result<Bounds, Selection>> {
@@ -291,6 +366,9 @@ impl Client {
                 return;
             }
         };
+        if out.query.key && next.empty {
+            out.caret = next.range.caret();
+        }
         // A nonempty first observation is a baseline, never proof of change.
         out.selection = if next.empty {
             Selection::Empty

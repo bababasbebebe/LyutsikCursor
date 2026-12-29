@@ -86,6 +86,7 @@ pub struct Motion {
     omega: f32,
     screen: Option<Screen>,
     lunge: f32,
+    returning: bool,
     pub gait: Gait,
 }
 
@@ -110,6 +111,7 @@ impl Motion {
             omega: 0.,
             screen: None,
             lunge: 0.,
+            returning: false,
             gait: Gait::new(&home),
         }
     }
@@ -241,6 +243,7 @@ impl Motion {
     /// Keep a local activity planted. Rebase the pursuit reference so
     /// resuming it won't replay the path covered while resting.
     pub(crate) fn hold(&mut self, p: Pointer, s: Screen) {
+        self.returning = false;
         if self.screen_changed(s) {
             self.set_screen(p, s);
         }
@@ -302,8 +305,16 @@ impl Motion {
         let available = (distance - self.speed() * (0.5 * dt)).max(0.);
         let stop = (2. * BRAKING * available + half * half).sqrt() - half;
         let speed = TOP_SPEED.min(distance * 11.).min(stop.max(0.));
+        // On leaving a refuge take a small step towards the pointer during
+        // the pivot. Keep normal contact anchoring, acceleration and braking.
+        self.returning &= yaw.abs() > 1. && distance > 0.1;
+        let pace = if self.returning {
+            (turn_limit * speed).max(0.32_f32.min(speed))
+        } else {
+            turn_limit * speed
+        };
         let target_v = if distance > 0.003 {
-            offset * (turn_limit * speed / distance)
+            offset * (pace / distance)
         } else {
             V::default()
         };
@@ -331,6 +342,26 @@ impl Motion {
             self.omega * dt,
             dt,
         );
+    }
+
+    /// A local destination controls the same acceleration, turn and gait
+    /// integrator as pursuit, without synthesizing cursor movement.
+    pub(crate) fn route(&mut self, point: Pointer) {
+        self.returning = false;
+        let next = ground(point);
+        if self.lead != next {
+            self.lead = next;
+            let delta = next - self.root;
+            if norm(delta) > 0.5 {
+                self.aim = delta.unit();
+            }
+        }
+    }
+
+    pub(crate) fn resume(&mut self, p: Pointer, s: Screen) {
+        self.returning = true;
+        // A move and return in the input queue still ends the refuge.
+        self.track(ground(p), s);
     }
 
     pub(crate) fn follow(&mut self, dt: f32, p: Pointer, s: Screen, striking: bool) {

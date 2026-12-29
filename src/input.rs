@@ -129,6 +129,10 @@ impl Gesture {
 
 #[derive(Default, Clone, Copy)]
 pub struct Input {
+    pub caret: Option<crate::context::Rect>,
+    pub field_changed: bool,
+    /// Also records a move and return between displayed frames.
+    pub travelled: bool,
     pub wheel: Wheel,
     pub fur: bool,
     pub held: bool,

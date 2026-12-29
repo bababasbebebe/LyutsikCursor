@@ -11,6 +11,8 @@ use mouse::Mouse;
 use surface::Surface;
 
 pub struct Overlay {
+    scanner: background::Scanner,
+    work: lyutsik::context::Rect,
     window: HWND,
     monitor: HMONITOR,
     bounds: RECT,
@@ -32,6 +34,8 @@ impl Overlay {
         let model = Model::new(p.shape);
         let canvas = Canvas::for_model(&model);
         Self {
+            scanner: background::Scanner::default(),
+            work: Default::default(),
             window,
             monitor: null_mut(),
             bounds: RECT::default(),
@@ -50,6 +54,7 @@ impl Overlay {
     }
 
     fn hide(&mut self, mouse: &mut Mouse) {
+        self.scanner = background::Scanner::default();
         if self.showing {
             unsafe {
                 ShowWindow(self.window, SW_HIDE);
@@ -85,6 +90,8 @@ impl Overlay {
                 return Err(0.5);
             }
             self.bounds = info.rcMonitor;
+            let r = info.rcWork;
+            self.work = lyutsik::context::Rect::new(r.left, r.top, r.right, r.bottom);
             let (mut dx, mut dy) = (96, 96);
             if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } < 0 {
                 dx = 96
@@ -134,7 +141,21 @@ impl Overlay {
                 .dib
                 .as_ref()
                 .is_some_and(|d| d.fur(p.x - self.origin.x, p.y - self.origin.y));
+        if self.work.right > self.work.left {
+            self.sim.space.layout(self.work);
+        }
         let event = self.sim.tick(now, p, s, input);
+        if self.sim.space.sampling || (self.sim.space.parked() && !event.action.sleeping()) {
+            mouse.prime();
+        }
+        let area = self.sim.space.area(&self.sim.motion, s);
+        self.scanner.update(
+            now,
+            area,
+            &mut self.sim.space,
+            self.dib.as_mut(),
+            self.origin,
+        );
         let act = event.action.act;
         if event.redraw && !self.submit(s.scale) {
             self.hide(mouse);
@@ -142,6 +163,25 @@ impl Overlay {
             return (0.5, act);
         }
         if event.redraw {
+            use lyutsik::behavior::space::Change;
+            if let Some(change) = self.sim.space.change {
+                if matches!(change, Change::Away | Change::Corner) {
+                    mouse.space(if self.sim.space.pixels {
+                        "pixels"
+                    } else {
+                        "caret"
+                    });
+                }
+                mouse.space(match change {
+                    Change::Away => "away",
+                    Change::Corner => "corner",
+                    Change::Arrived => "arrived",
+                    Change::Return => "return",
+                });
+            }
+            if event.dance_ready {
+                mouse.space("ready");
+            }
             mouse.frame(act);
         }
         if !self.showing {
@@ -269,6 +309,72 @@ unsafe fn full_screen(bounds: RECT) -> bool {
         && r.right >= bounds.right
         && r.bottom >= bounds.bottom
 }
+/// Only registered for the isolated hive. PrintWindow flattens the alpha
+/// channel on some desktops. Return geometry/counts from the actual presented
+/// bitmap, with no cross-process pointers or images.
+pub unsafe extern "system" fn test_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg != WM_APP + 40 && msg != WM_APP + 41 {
+        return proc(hwnd, msg, wp, lp);
+    }
+    let dc = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HDC;
+    if dc.is_null() {
+        return -1;
+    }
+    let mut b = BITMAP::default();
+    let size = size_of::<BITMAP>() as i32;
+    if GetObjectW(
+        GetCurrentObject(dc, OBJ_BITMAP as u32),
+        size,
+        (&mut b as *mut BITMAP).cast(),
+    ) != size
+        || b.bmBits.is_null()
+        || b.bmBitsPixel != 32
+        || b.bmWidthBytes != 4 * b.bmWidth
+    {
+        return -1;
+    }
+    // The overlay owns a top-down DIB selected into this DC on this thread.
+    let (w, h) = (b.bmWidth, b.bmHeight);
+    if !(1..8192).contains(&w) || !(1..8192).contains(&h) {
+        return -1;
+    }
+    GdiFlush();
+    let pixels = std::slice::from_raw_parts(b.bmBits.cast::<u32>(), (w * h) as usize);
+    let mut bounds = (w, h, 0, 0);
+    let mut count = 0;
+    let coord = |shift: u32| (wp >> shift) as i16 as i32;
+    let (x0, y0, x1, y1) = if msg == WM_APP + 40 {
+        (0, 0, w, h)
+    } else {
+        (
+            coord(0).max(0),
+            coord(16).max(0),
+            coord(32).min(w),
+            coord(48).min(h),
+        )
+    };
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if pixels[(y * w + x) as usize] >> 24 >= (lp as u32).max(1) {
+                count += 1;
+                bounds = (
+                    bounds.0.min(x),
+                    bounds.1.min(y),
+                    bounds.2.max(x + 1),
+                    bounds.3.max(y + 1),
+                );
+            }
+        }
+    }
+    if msg == WM_APP + 41 || count == 0 {
+        return count;
+    }
+    bounds.0 as isize
+        | (bounds.1 as isize) << 16
+        | (bounds.2 as isize) << 32
+        | (bounds.3 as isize) << 48
+}
+
 pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => HTTRANSPARENT as LRESULT,
