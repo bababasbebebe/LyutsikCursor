@@ -126,12 +126,15 @@ impl Overlay {
         s: Screen,
         mouse: &mut Mouse,
     ) -> (f64, lyutsik::animation::Act) {
-        let event = self.sim.step(now, p, s, mouse.poll());
+        let event = self.sim.tick(now, p, s, mouse.poll(p));
         let act = event.action.act;
         if event.redraw && !self.submit(s.scale) {
             self.hide(mouse);
             self.clear_surface();
             return (0.5, act);
+        }
+        if event.redraw {
+            mouse.frame();
         }
         if !self.showing {
             // A launcher can set STARTF_USESHOWWINDOW=SW_HIDE. Show the

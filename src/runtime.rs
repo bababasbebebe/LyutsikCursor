@@ -2,7 +2,7 @@
 use crate::{
     animation::{animate, stride},
     behavior::{Action, Behavior},
-    input::{Button, Pointer},
+    input::{Button, Input, Phase, Pointer},
     maths::ease,
     model::{Frame, Model},
     motion::{Motion, Screen},
@@ -19,6 +19,10 @@ pub struct Runtime {
 }
 pub struct Tick {
     pub action: Action,
+    pub phase: Phase,
+    pub front_pair: Option<Pointer>,
+    pub rear_steps: bool,
+    pub trail: bool,
     pub period: f64,
     pub redraw: bool,
 }
@@ -36,13 +40,43 @@ impl Runtime {
         }
     }
     pub fn step(&mut self, now: f64, p: Pointer, screen: Screen, button: Option<Button>) -> Tick {
+        self.tick(
+            now,
+            p,
+            screen,
+            Input {
+                button,
+                ..Input::default()
+            },
+        )
+    }
+
+    pub fn tick(&mut self, now: f64, p: Pointer, screen: Screen, input: Input) -> Tick {
+        let phase = input.phase;
+        let dragging = matches!(phase, Phase::Grab | Phase::Lick);
+        if dragging || phase == Phase::Cancel || input.interrupted {
+            self.behavior.interrupt();
+        }
+        let button = match phase {
+            Phase::Free => input.button,
+            Phase::Pressed => input.button.filter(|b| *b == Button::Left),
+            _ => None,
+        };
         let moved = self.motion.last.is_some_and(|last| last != p);
-        let mut a = self.behavior.update(now, moved, button);
+        let mut a = self.behavior.update(
+            now,
+            moved || input.typing || phase != Phase::Free || input.interrupted,
+            button,
+        );
         let dt =
             (now - self.last.replace(now).unwrap_or(now - 1. / 60.)).clamp(0.0001, 0.05) as f32;
         if self.asleep && a.sleeping() && !self.motion.screen_changed(screen) {
             return Tick {
                 action: a,
+                phase,
+                front_pair: None,
+                rear_steps: false,
+                trail: false,
                 period: 0.25,
                 redraw: false,
             };
@@ -90,6 +124,10 @@ impl Runtime {
         };
         Tick {
             action: a,
+            phase,
+            front_pair: (phase == Phase::Grab).then_some(p),
+            rear_steps: dragging && moved && self.motion.gait.active,
+            trail: phase == Phase::Lick,
             period,
             redraw: true,
         }

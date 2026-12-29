@@ -1,4 +1,4 @@
-//! Stage zero actions. Durations use seconds on the caller's monotonic clock.
+//! Presentation-independent actions. Durations use seconds on the caller's monotonic clock.
 use crate::{animation::Act, input::Button};
 
 #[derive(Default)]
@@ -21,6 +21,9 @@ impl Action {
     }
 }
 impl Behavior {
+    pub fn interrupt(&mut self) {
+        self.strike = None;
+    }
     pub fn update(&mut self, now: f64, moved: bool, button: Option<Button>) -> Action {
         if let Some(b) = button {
             if b == Button::Left || !matches!(self.strike,Some((Button::Left,t)) if now-t<0.425) {

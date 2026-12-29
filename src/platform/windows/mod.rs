@@ -6,6 +6,7 @@ mod settings;
 mod surface;
 #[cfg(test)]
 mod tests;
+mod text;
 mod tray;
 
 use lyutsik::profile::Profile;
@@ -284,7 +285,7 @@ impl App {
                     return;
                 }
                 WM_INPUT if self.settings.enabled => {
-                    if self.mouse.packet(msg.lParam) {
+                    if self.mouse.packet(msg) {
                         self.due = self.due.min(self.last_frame + 1. / 60.);
                     }
                     // DefWindowProc must still release foreground raw input.
@@ -397,6 +398,9 @@ pub fn run(startup: bool, test_hive: Option<&std::path::Path>) -> bool {
             }
             return false;
         };
+        if let Some(path) = test_hive {
+            app.mouse.test_trace(path);
+        }
         app.pump()
     }
 }
