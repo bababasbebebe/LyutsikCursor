@@ -129,10 +129,14 @@ impl Shader<'_> {
                     pal.eyes * (1.18 - 0.52 * smooth(-0.55, 0.65, ey)),
                     cover(r - 1., fw),
                 );
-                c = c.mix(INK, cover(r - 0.65, fw));
+                // Project eye travel onto the local face axes. Mirror only
+                // the horizontal component for the opposite eye.
+                let gx = ex - 0.36 * hv.dot(h.l).signum() * h.gaze.dot(h.l);
+                let gy = ey - 0.36 * h.gaze.dot(h.u);
+                c = c.mix(INK, cover(length(gx, gy) - 0.65, fw));
                 c = c.mix(
                     V::xyz(255., 255., 255.),
-                    cover(length(ex + 0.24, ey - 0.30) - 0.2, fw),
+                    cover(length(gx + 0.24, gy - 0.30) - 0.2, fw),
                 );
             } else {
                 let v = 0.45 - ey;

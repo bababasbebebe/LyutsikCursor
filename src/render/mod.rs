@@ -47,6 +47,16 @@ impl Canvas {
             (RightPaw, 0.425),
             (BothPaws, 0.5),
             (Stretch, 1.1),
+            (Grab, 1.),
+            (Fall, 1.1),
+            (Pet, 2.),
+            (
+                Dig {
+                    right: false,
+                    up: true,
+                },
+                1.,
+            ),
         ] {
             for i in 0..=24 {
                 let frame = model.sample(act, period * i as f32 / 24., false);

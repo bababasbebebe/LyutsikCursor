@@ -133,6 +133,7 @@ fn d01_d02_d03_hold_pause_resume() {
                 button: Some(Button::Middle),
                 typing: true,
                 interrupted: false,
+                ..Input::default()
             },
         );
         assert_eq!(t.phase, Grab);

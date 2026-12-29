@@ -141,6 +141,18 @@ fn extreme_shapes_have_clear_borders_and_premultiplied_colour() {
             (Sit, 2.),
             (Nap, 1.65),
             (BothPaws, 0.065),
+            (Grab, 0.2),
+            (
+                Dig {
+                    right: true,
+                    up: false,
+                },
+                0.55,
+            ),
+            (Fall, 0.42),
+            (Watch, 3.),
+            (Rise, 0.41),
+            (Pet, 1.),
             (LeftPaw, 0.165),
             (RightPaw, 0.165),
         ] {

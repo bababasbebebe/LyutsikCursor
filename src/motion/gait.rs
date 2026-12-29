@@ -145,7 +145,7 @@ impl Gait {
         }
     }
 
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.active = false;
         self.settling = 0.;
         self.blend = 0.;

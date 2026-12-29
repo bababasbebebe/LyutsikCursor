@@ -26,6 +26,7 @@ pub(crate) fn animate(
     model: &Model,
     motion: &Motion,
     action: Action,
+    look: V,
     blend: f32,
 ) {
     let gait = &motion.gait;
@@ -35,10 +36,17 @@ pub(crate) fn animate(
         motion.angle.cos() < 0.,
         gait.shoulders,
         gait.tail,
+        look,
     );
     frame.blend(&next, blend);
-    if gait.active && matches!(action.act, Act::Idle | Act::Walk | Act::Run) {
+    if action.act == Act::Grab {
+        motion.contact(frame, model.shape.paws);
+    }
+    if gait.active && matches!(action.act, Act::Idle | Act::Walk | Act::Run | Act::Grab) {
         for (i, foot) in gait.feet.iter().enumerate() {
+            if action.act == Act::Grab && i < 2 {
+                continue;
+            }
             frame.place_paw(i, foot.heel, foot.yaw, model.shape.paws);
         }
     }
@@ -55,6 +63,12 @@ pub enum Act {
     RightPaw,
     BothPaws,
     Stretch,
+    Grab,
+    Fall,
+    Watch,
+    Rise,
+    Pet,
+    Dig { right: bool, up: bool },
 }
 
 #[derive(Default, Clone, Copy)]
@@ -77,6 +91,8 @@ pub(crate) struct Pose {
     pub tail_wave: f32,
     pub squash: f32,
     pub lift: f32,
+    pub tumble: f32,
+    pub tuck: f32,
 }
 
 impl Pose {
@@ -333,6 +349,81 @@ impl Pose {
             Act::Run => p.run((t * RUN_HZ).fract()),
             Act::LeftPaw | Act::RightPaw | Act::BothPaws => p.strike(act, t),
             Act::Stretch => p.stretch(t),
+            Act::Pet => {
+                p.stretch(t);
+                let wave = (t * 5.).sin();
+                p.pitch = 0.45 + 0.12 * wave;
+                p.head.z += 3. + 1.8 * wave;
+                p.yaw = 0.23 * side;
+                p.ear_back = 0.35;
+                p.tail_side = 0.35 * (t * 4.).sin();
+                for foot in &mut p.feet[..2] {
+                    foot.x += 2. * wave;
+                }
+            }
+            Act::Fall | Act::Watch | Act::Rise => {
+                let q = match act {
+                    Act::Fall => ease((t - 0.13) / 0.67),
+                    Act::Rise => 1. - ease(t / 0.75),
+                    _ => 1.,
+                };
+                let wobble = if act == Act::Fall {
+                    let a = (t - 0.68).max(0.);
+                    (a * 21.).sin() * 0.32 * (-6. * a).exp()
+                } else {
+                    0.
+                };
+                p.tumble = side * (q * 3.04 + wobble);
+                p.tuck = q;
+                let dip = (PI * q).sin();
+                p.chest.z -= dip * 7.;
+                p.head = p.head.mix(V::xyz(30., 0., 34.), q);
+                p.pitch -= 1.18 * q;
+                p.yaw = -side * 0.45 * q;
+                p.ear_back = q;
+                for (j, foot) in p.feet.iter_mut().enumerate() {
+                    foot.x += if j < 2 { 5. * q } else { 9. * q };
+                    foot.y *= 1. + 0.3 * q;
+                    foot.z += q * (if j % 2 == 0 { 3. } else { 7. }) + dip * 7.;
+                }
+                p.tail_base.z -= 7. * q;
+                p.tail_side = side * q * 0.6;
+                p.tail_up *= 1. - q;
+                p.tail_curl *= 1. - q;
+                p.tail_wave *= 1. - q;
+            }
+            Act::Dig { right, up } => {
+                let q = t.clamp(0., 1.);
+                let reach = (PI * q).sin();
+                let sweep = (TAU * q).sin() * if up { 1. } else { -1. };
+                let side = if right { -1. } else { 1. };
+                p.hip.z = 31.;
+                p.chest = V::xyz(14., -side * 1.6 * reach, 25. + 2. * reach);
+                p.head = V::xyz(21., -side * 2. * reach, 43. + 2. * reach);
+                p.pitch = -0.13;
+                p.ear_back = 0.28;
+                p.tail_up = 1.15;
+                p.tail_side = 0.23 * side * reach;
+                for foot in &mut p.feet[..2] {
+                    foot.x = 23.;
+                }
+                let foot = &mut p.feet[usize::from(right)];
+                foot.x += 6. * reach + 10. * sweep;
+                foot.y += side * 2. * reach;
+                foot.z += reach * (10. + 5. * (PI * q).cos());
+            }
+            Act::Grab => {
+                // Home drag: keep the walking hind pair, bow from the hips.
+                let wave = (TAU * t).sin();
+                p.hip = V::xyz(-13., wave, 35.);
+                p.chest = V::xyz(15., 0., 24.);
+                p.head = V::xyz(20., 0., 41.);
+                p.pitch = 0.05;
+                p.feet[0] = V::xyz(35., 5., 7.);
+                p.feet[1] = V::xyz(35., -5., 7.);
+                p.tail_side = 0.22 * wave;
+                p.ear_back = 0.3;
+            }
         }
         // The extra reach disappears when the pelvis is lowered to sit.
         let stand = ease((p.hip.z - 17.0) / 10.0);

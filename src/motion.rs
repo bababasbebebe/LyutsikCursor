@@ -5,7 +5,7 @@ use crate::{
     animation::Act,
     input::Pointer,
     maths::{ease, V},
-    model::Model,
+    model::{Frame, Model},
     render::{project, GROUND_Y},
 };
 use gait::Placement;
@@ -81,6 +81,7 @@ pub struct Motion {
     reference: V,
     quiet: f32,
     reach: f32,
+    grip: V,
     velocity: V,
     omega: f32,
     screen: Option<Screen>,
@@ -104,6 +105,7 @@ impl Motion {
             reference: V::default(),
             quiet: 0.,
             reach: home.nose.x,
+            grip: model.sample(Act::Grab, 0., false).paw(0),
             velocity: V::default(),
             omega: 0.,
             screen: None,
@@ -153,6 +155,105 @@ impl Motion {
         self.reference = ground(p);
         self.lead = self.reference - self.aim * (self.reach * s.scale);
         self.root = s.contain(self.lead, size);
+    }
+
+    /// Pull the body by the projected midpoint of the heels. Limit chase
+    /// speed even if the pointer jumps across the whole virtual desktop.
+    pub(crate) fn tow(&mut self, dt: f32, p: Pointer, s: Screen) {
+        if self.screen_changed(s) {
+            self.set_screen(p, s);
+        }
+        let moving = self.last.replace(p) != Some(p);
+        let target = ground(p) - V::xyz(0., self.grip.z * 0.9075 * s.scale / GROUND_Y, 0.);
+        let offset = target - self.root;
+        let size = self.length * s.scale;
+        let turn = if moving && norm(offset) > size * 0.16 {
+            let yaw = angle_difference(offset.y.atan2(offset.x), self.angle);
+            (yaw * 12.).clamp(-5., 5.) * dt
+        } else {
+            0.
+        };
+        self.angle = angle_difference(self.angle + turn, 0.);
+        self.omega = turn / dt;
+        self.aim = direction(self.angle);
+        let goal = s.contain(target - self.aim * (self.grip.x * s.scale), size);
+        let delta = goal - self.root;
+        let distance = norm(delta);
+        let shift = if distance < 0.03 {
+            delta
+        } else {
+            delta * (1. - (-dt * 30.).exp()).min(TOP_SPEED * size * dt / distance)
+        };
+        self.root += shift;
+        self.velocity = shift * (size * dt).recip();
+        self.gait.step(
+            Placement {
+                root: self.root,
+                angle: self.angle,
+                scale: s.scale,
+                length: self.length,
+            },
+            shift * s.scale.recip(),
+            turn,
+            dt,
+        );
+        self.lead = self.root;
+        self.reference = ground(p);
+        self.lunge = 0.;
+        self.x = self.root.x;
+        self.y = -self.root.y * GROUND_Y;
+    }
+
+    /// Solve the small residual at the wrists after blending. The same
+    /// correction goes to both sides, with the elbows rebuilt from the shoulders.
+    pub(crate) fn contact(&self, frame: &mut Frame, paws: f32) {
+        let s = self.screen.unwrap().scale;
+        let heels = (frame.paw(0) + frame.paw(1)) * 0.5;
+        let target = (ground(self.last.unwrap()) - self.root) * s.recip();
+        let forward = direction(self.angle);
+        let dy = target.y - heels.z * 0.9075 / GROUND_Y;
+        let error = V::xyz(
+            target.x * forward.x + dy * forward.y - heels.x,
+            dy * forward.x - target.x * forward.y - heels.y,
+            0.,
+        );
+        let reach = V::xyz(heels.x - self.grip.x, heels.y, 0.);
+        let requested = reach + error;
+        let offset = requested * (12. / norm(requested).max(12.)) - reach;
+        for i in 0..2 {
+            frame.place_paw(i, frame.paw(i) + offset, 0., paws);
+        }
+    }
+
+    pub(crate) fn brake(&mut self, dt: f32, p: Pointer, s: Screen, time: f32) {
+        let velocity = self.velocity;
+        let remaining = (norm(velocity) - BRAKING * dt).max(0.);
+        let next = velocity.unit() * remaining;
+        self.root += (velocity + next) * (0.5 * dt * self.length * s.scale);
+        // Roll onto the visible side while the shoulders take the weight.
+        let rest = -PI * 0.5 + 0.98f32.copysign(self.angle.cos());
+        let delta = angle_difference(rest, self.angle);
+        self.angle += delta * (dt / (0.70 - time).max(dt)).min(1.);
+        self.hold(p, s);
+        self.velocity = next;
+    }
+
+    /// Keep a local activity planted. Rebase the pursuit reference so
+    /// resuming it won't replay the path covered while resting.
+    pub(crate) fn hold(&mut self, p: Pointer, s: Screen) {
+        if self.screen_changed(s) {
+            self.set_screen(p, s);
+        }
+        self.last = Some(p);
+        self.aim = direction(self.angle);
+        self.lead = self.root;
+        self.reference = ground(p);
+        self.omega = 0.;
+        self.velocity = V::default();
+        self.lunge = 0.;
+        self.x = self.root.x;
+        self.y = -self.root.y * GROUND_Y;
+        self.gait.reset();
     }
 
     fn track(&mut self, cursor: V, s: Screen) {

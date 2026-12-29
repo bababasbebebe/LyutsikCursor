@@ -24,6 +24,7 @@ pub struct Overlay {
     painter: Painter,
     scaler: Scaler,
     dib: Option<Surface>,
+    origin: POINT,
 }
 
 impl Overlay {
@@ -44,6 +45,7 @@ impl Overlay {
             painter: Painter::new(p, canvas),
             scaler: Scaler::default(),
             dib: None,
+            origin: POINT::default(),
         }
     }
 
@@ -126,7 +128,13 @@ impl Overlay {
         s: Screen,
         mouse: &mut Mouse,
     ) -> (f64, lyutsik::animation::Act) {
-        let event = self.sim.tick(now, p, s, mouse.poll(p));
+        let mut input = mouse.poll(p);
+        input.fur = self.showing
+            && self
+                .dib
+                .as_ref()
+                .is_some_and(|d| d.fur(p.x - self.origin.x, p.y - self.origin.y));
+        let event = self.sim.tick(now, p, s, input);
         let act = event.action.act;
         if event.redraw && !self.submit(s.scale) {
             self.hide(mouse);
@@ -134,7 +142,7 @@ impl Overlay {
             return (0.5, act);
         }
         if event.redraw {
-            mouse.frame();
+            mouse.frame(act);
         }
         if !self.showing {
             // A launcher can set STARTF_USESHOWWINDOW=SW_HIDE. Show the
@@ -186,6 +194,7 @@ impl Overlay {
             x: (m.x - self.canvas.x * scale).round() as i32,
             y: (m.y - self.canvas.y * scale).round() as i32,
         };
+        self.origin = pos;
         dib.present(self.window, pos)
     }
     #[cfg(test)]

@@ -1,16 +1,18 @@
 //! The desktop and the replay harness share this clock-driven simulation.
 use crate::{
-    animation::{animate, stride},
+    animation::{animate, stride, Act},
     behavior::{Action, Behavior},
     input::{Button, Input, Phase, Pointer},
     maths::ease,
     model::{Frame, Model},
     motion::{Motion, Screen},
+    reactions::Reactions,
 };
 
 pub struct Runtime {
     model: Model,
     behavior: Behavior,
+    reactions: Reactions,
     last: Option<f64>,
     asleep: bool,
     pub pose: Frame,
@@ -32,6 +34,7 @@ impl Runtime {
         Self {
             model,
             behavior: Behavior::default(),
+            reactions: Reactions::default(),
             motion: Motion::new(&model),
             last: None,
             pose: Frame::default(),
@@ -65,7 +68,11 @@ impl Runtime {
         let moved = self.motion.last.is_some_and(|last| last != p);
         let mut a = self.behavior.update(
             now,
-            moved || input.typing || phase != Phase::Free || input.interrupted,
+            moved
+                || input.typing
+                || phase != Phase::Free
+                || input.interrupted
+                || input.wheel.first != 0,
             button,
         );
         let dt =
@@ -83,8 +90,36 @@ impl Runtime {
         }
         let waking = self.asleep;
         self.asleep = a.sleeping();
-        self.motion.follow(dt, p, screen, a.striking());
-        if self.motion.moving() && !a.striking() {
+        let busy = a.striking() || phase != Phase::Free || input.interrupted;
+        if busy {
+            self.reactions.cancel();
+        }
+        let local = if busy {
+            None
+        } else {
+            self.reactions.update(
+                now,
+                p,
+                self.motion.length * screen.scale,
+                &self.motion,
+                input,
+                dt,
+            )
+        };
+        if let Some((act, t)) = local {
+            if act == Act::Fall {
+                self.motion.brake(dt, p, screen, t);
+            } else {
+                self.motion.hold(p, screen);
+            }
+            (a.act, a.time, a.idle) = (act, t, 0.);
+        } else if phase == Phase::Grab {
+            self.motion.tow(dt, p, screen);
+            (a.act, a.time) = (Act::Grab, self.motion.gait.phase);
+        } else {
+            self.motion.follow(dt, p, screen, a.striking());
+        }
+        if self.motion.moving() && !a.striking() && phase != Phase::Grab && local.is_none() {
             (a.act, a.time) = stride(&self.motion.gait);
         }
         let active = a.striking()
@@ -94,6 +129,8 @@ impl Runtime {
             || a.idle >= 35.;
         let rate = if a.striking() {
             90.
+        } else if matches!(a.act, Act::Pet | Act::Fall | Act::Rise) {
+            19.
         } else if waking || a.idle >= 6. {
             8.
         } else if active {
@@ -106,15 +143,24 @@ impl Runtime {
             &self.model,
             &self.motion,
             a,
+            self.reactions.head,
             if self.asleep {
                 1.
             } else {
                 1. - (-rate * dt).exp()
             },
         );
+        self.pose.gaze = if a.act == Act::Watch {
+            self.reactions.eyes
+        } else {
+            Default::default()
+        };
         let blink = (now % 3.4) as f32 - 2.7;
         self.eye = (1. - ease(blink / 0.07) * ease((0.18 - blink) / 0.09))
             * (1. - ease((a.idle - 35.) / 0.27));
+        if a.act == Act::Pet {
+            self.eye *= 1. - ease(a.time / 0.11) * ease((2. - a.time) / 0.12);
+        }
         let period = if self.asleep {
             0.25
         } else if active {

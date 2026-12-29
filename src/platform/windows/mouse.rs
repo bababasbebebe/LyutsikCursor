@@ -1,6 +1,7 @@
 use super::text::{Query, Worker};
 use super::*;
 use lyutsik::input::{Button, Clicks, Gesture, Input, Phase, Pointer, Selection};
+use lyutsik::{animation::Act, input::Wheel};
 use std::{fs::File, io::Write, time::Duration};
 use windows_sys::Win32::{
     System::Performance::QueryPerformanceCounter,
@@ -23,6 +24,8 @@ pub struct Mouse {
     last_request: Option<Instant>,
     baseline: bool,
     trace: Option<File>,
+    wheel: Wheel,
+    shown: Option<Act>,
 }
 const PERIOD: Duration = Duration::from_millis(32);
 const MAX_AGE: Duration = Duration::from_millis(200);
@@ -32,12 +35,28 @@ impl Mouse {
             self.trace = File::create_new(path.with_extension("signals")).ok();
         }
     }
-    pub fn frame(&mut self) {
+    pub fn frame(&mut self, act: Act) {
         if self.trace.is_some() {
+            if self.shown != Some(act) {
+                if matches!(self.shown, Some(Act::Dig { .. })) && !matches!(act, Act::Dig { .. }) {
+                    self.log("digend", None);
+                }
+                if let Act::Dig { right, up } = act {
+                    let paw = if right { "right" } else { "left" };
+                    let direction = if up { "up" } else { "down" };
+                    self.record("dig", format_args!("Some({paw}{direction})"));
+                } else {
+                    self.record("pose", format_args!("Some({act:?})"));
+                }
+                self.shown = Some(act);
+            }
             self.log("frame", None);
         }
     }
     fn log(&mut self, kind: &str, signal: Option<Selection>) {
+        self.record(kind, format_args!("{signal:?}"));
+    }
+    fn record(&mut self, kind: &str, signal: std::fmt::Arguments<'_>) {
         if let Some(file) = &mut self.trace {
             let mut count = 0;
             unsafe {
@@ -45,7 +64,7 @@ impl Mouse {
             }
             let _ = writeln!(
                 file,
-                "{count},{},{kind},{:?},{:?}",
+                "{count},{},{kind},{:?},{}",
                 self.gesture.ticket().gesture(),
                 self.gesture.phase(),
                 signal
@@ -75,6 +94,8 @@ impl Mouse {
         self.previous = Some(buttons());
     }
     pub fn reset(&mut self) {
+        self.wheel = Wheel::default();
+        self.shown = None;
         self.previous = None;
         self.clicks.take();
         self.key_held = false;
@@ -203,6 +224,13 @@ impl Mouse {
             self.log("hit", None);
         }
         Input {
+            wheel: std::mem::take(&mut self.wheel),
+            held: held(VK_RBUTTON)
+                || held(VK_MBUTTON)
+                || held(VK_LBUTTON)
+                || held(VK_XBUTTON1)
+                || held(VK_XBUTTON2),
+            fur: false,
             button,
             phase: self.gesture.phase(),
             typing,
@@ -309,6 +337,13 @@ impl Mouse {
             return false;
         }
         let flags = unsafe { packet.data.mouse.Anonymous.Anonymous.usButtonFlags } as u32;
+        if flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 {
+            let delta = unsafe { packet.data.mouse.Anonymous.Anonymous.usButtonData } as i16;
+            self.wheel.push(delta);
+            if self.trace.is_some() {
+                self.record("wheel", format_args!("Some({delta})"));
+            }
+        }
         let p = Pointer {
             x: msg.pt.x,
             y: msg.pt.y,

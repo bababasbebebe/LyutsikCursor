@@ -129,9 +129,34 @@ impl Gesture {
 
 #[derive(Default, Clone, Copy)]
 pub struct Input {
+    pub wheel: Wheel,
+    pub fur: bool,
+    pub held: bool,
     pub button: Option<Button>,
     pub phase: Phase,
     pub typing: bool,
     /// Also set when press, movement and release all precede one tick.
     pub interrupted: bool,
+}
+
+/// Keep the leading direction as well as the most recent signed burst.
+/// Opposite high-resolution packets between frames must not cancel out.
+#[derive(Default, Clone, Copy)]
+pub struct Wheel {
+    pub first: i16,
+    pub burst: i32,
+}
+impl Wheel {
+    pub fn push(&mut self, delta: i16) {
+        if delta == 0 {
+            return;
+        }
+        if self.first == 0 {
+            self.first = delta;
+        }
+        if self.burst.signum() != i32::from(delta.signum()) {
+            self.burst = 0;
+        }
+        self.burst = self.burst.saturating_add(i32::from(delta));
+    }
 }

@@ -64,6 +64,7 @@ impl Bone {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
+    pub gaze: V,
     pub bones: [Bone; COUNT],
     pub head: V,
     pub f: V,
@@ -77,6 +78,7 @@ impl Default for Frame {
     fn default() -> Self {
         Self {
             bones: [Bone::default(); COUNT],
+            gaze: V::default(),
             head: V::default(),
             f: V::default(),
             l: V::default(),
@@ -88,6 +90,10 @@ impl Default for Frame {
 }
 
 impl Frame {
+    pub fn shoulder(&self, index: usize) -> V {
+        self.bones[LEGS + index * LEG_BONES].a
+    }
+
     /// Heel landmark shared by the simulator, painter and contact measurements.
     pub fn paw(&self, index: usize) -> V {
         let b = &self.bones[LEGS + index * LEG_BONES + 2];
@@ -179,7 +185,7 @@ impl Model {
     /// The time argument is in seconds. Walking cycles take 0.625 s and
     /// running cycles 1/2.6 s. The left flag selects the resting gaze and tail.
     pub fn sample(&self, act: Act, t: f32, left: bool) -> Frame {
-        self.articulate(act, t, left, 0., 0.)
+        self.articulate(act, t, left, 0., 0., V::default())
     }
 
     pub(crate) fn articulate(
@@ -189,10 +195,16 @@ impl Model {
         left: bool,
         shoulders: f32,
         tail: f32,
+        look: V,
     ) -> Frame {
         let time = t.max(0.0);
         let mut p = Pose::sample(act, time, left);
         self.fit(&mut p);
+        if p.tuck > 0. {
+            p.yaw -= 0.74 * look.x * p.tuck;
+            p.pitch -= 0.45 * look.y * p.tuck;
+            p.head.y -= 5. * look.x * p.tuck;
+        }
         if matches!(act, Act::Walk | Act::Run | Act::Idle) {
             // The head leads into a turn, the chest and tail follow with
             // separate time constants. All offsets are in the local rig.
@@ -230,6 +242,22 @@ impl Model {
         }
         frame.head = deform(frame.head);
         frame.tail_base = deform(frame.tail_base);
+        if p.tuck > 0. {
+            let (s, c) = p.tumble.sin_cos();
+            let rotate = |v: V| V::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c, v.w);
+            let centre = V::xyz(0., s * 17., 33. - 5. * p.tuck);
+            let roll = |v: V| rotate(v - UP * 33.) + centre;
+            for b in &mut frame.bones {
+                b.a = roll(b.a);
+                b.b = roll(b.b);
+                b.up = rotate(b.up);
+            }
+            frame.head = roll(frame.head);
+            frame.tail_base = roll(frame.tail_base);
+            frame.f = rotate(frame.f);
+            frame.u = rotate(frame.u);
+            frame.l = rotate(frame.l);
+        }
         // Same landmark as the nose painted by the Lite face shader.
         frame.nose = frame.head.with_w(0.0) + (frame.f * 0.97 - frame.u * 0.26) * frame.head.w;
         frame

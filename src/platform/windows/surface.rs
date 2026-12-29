@@ -18,6 +18,13 @@ pub struct Surface {
     pub h: usize,
 }
 impl Surface {
+    /// Hit test the presented, scaled DIB. The shadow's maximum alpha is
+    /// 56. This image belongs to the pet and never contains desktop pixels.
+    pub fn fur(&self, x: i32, y: i32) -> bool {
+        let (x, y) = (x as usize, y as usize);
+        x < self.w && y < self.h && unsafe { *self.bits.add(y * self.w + x) >> 24 >= 160 }
+    }
+
     pub fn new(w: usize, h: usize) -> Option<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
