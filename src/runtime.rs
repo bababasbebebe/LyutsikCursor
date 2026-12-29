@@ -2,6 +2,7 @@
 use crate::{
     animation::{animate, stride, Act},
     behavior::{
+        rest::{Episode, Rest},
         space::{Change, Space},
         Action, Behavior,
     },
@@ -13,9 +14,14 @@ use crate::{
     reactions::Reactions,
 };
 
+// A programmatic pointer move need not generate WM_INPUT. Reserve part of
+// the two-frame budget for the first active frame, without repainting a nap.
+const SLEEP_POLL: f64 = 1. / 40.;
+
 pub struct Runtime {
     model: Model,
     behavior: Behavior,
+    rest: Rest,
     reactions: Reactions,
     series: Series,
     pub space: Space,
@@ -44,6 +50,7 @@ impl Runtime {
             series: Series::default(),
             model,
             behavior: Behavior::default(),
+            rest: Rest::default(),
             reactions: Reactions::default(),
             motion,
             last: None,
@@ -64,7 +71,71 @@ impl Runtime {
         )
     }
 
-    pub fn tick(&mut self, now: f64, p: Pointer, screen: Screen, input: Input) -> Tick {
+    /// One-shot override for replay. Eligibility still applies.
+    pub fn force_episode(&mut self, episode: Episode) {
+        self.rest.forced = Some(episode);
+    }
+
+    pub fn tick(&mut self, now: f64, p: Pointer, screen: Screen, mut input: Input) -> Tick {
+        let travel = self.motion.last.is_some_and(|last| last != p) || input.travelled;
+        let activity = travel
+            || input.caret.is_some()
+            || input.typing
+            || input.held
+            || input.phase != Phase::Free
+            || input.interrupted
+            || input.wheel.first != 0
+            || input.button.is_some();
+        let landing = self.rest.landing();
+        self.series
+            .tick(now, travel || input.field_changed, input.typing);
+        if let Some(time) = self
+            .rest
+            .interrupt(now, &mut input, activity, &mut self.motion)
+        {
+            self.last = Some(now);
+            self.behavior.update(now, activity, None);
+            let action = Action {
+                act: Act::Land,
+                time,
+                idle: 0.,
+            };
+            self.motion.hold(self.motion.last.unwrap(), screen);
+            self.rest.display(&mut self.motion, time);
+            animate(
+                &mut self.pose,
+                &self.model,
+                &self.motion,
+                action,
+                Default::default(),
+                1.,
+            );
+            return Tick {
+                dance_ready: false,
+                action,
+                phase: input.phase,
+                front_pair: None,
+                rear_steps: false,
+                trail: false,
+                period: 1. / 60.,
+                redraw: true,
+            };
+        }
+        if landing {
+            // End the ballistic arc exactly on the ground, even at 30 Hz.
+            animate(
+                &mut self.pose,
+                &self.model,
+                &self.motion,
+                Action {
+                    act: Act::Land,
+                    time: crate::behavior::rest::LAND,
+                    idle: 0.,
+                },
+                Default::default(),
+                1.,
+            );
+        }
         let phase = input.phase;
         let dragging = matches!(phase, Phase::Grab | Phase::Lick);
         if dragging || phase == Phase::Cancel || input.interrupted {
@@ -76,9 +147,7 @@ impl Runtime {
             _ => None,
         };
         let moved = self.motion.last.is_some_and(|last| last != p);
-        let travel = moved || input.travelled;
-        self.series
-            .tick(now, travel || input.field_changed, input.typing);
+
         self.space.prepare(
             now,
             travel,
@@ -89,15 +158,16 @@ impl Runtime {
         );
         let mut a = self.behavior.update(
             now,
-            travel
-                || input.caret.is_some()
-                || self.space.travelling()
-                || input.typing
-                || phase != Phase::Free
-                || input.interrupted
-                || input.wheel.first != 0,
+            activity || (self.space.parked() && self.space.travelling()),
             button,
         );
+        if self.space.travelling() && a.act == Act::Nap {
+            a = Action {
+                act: Act::Idle,
+                time: 0.,
+                idle: 0.,
+            };
+        }
         let dt =
             (now - self.last.replace(now).unwrap_or(now - 1. / 60.)).clamp(0.0001, 0.05) as f32;
         if self.asleep && a.sleeping() && !self.motion.screen_changed(screen) {
@@ -108,7 +178,7 @@ impl Runtime {
                 front_pair: None,
                 rear_steps: false,
                 trail: false,
-                period: 0.25,
+                period: SLEEP_POLL,
                 redraw: false,
             };
         }
@@ -131,9 +201,13 @@ impl Runtime {
             )
         };
         let free = !busy && local.is_none() && !self.asleep && !input.held;
-        self.space.choose(now, &self.motion, screen, free);
-        if matches!(self.space.change, Some(Change::Away | Change::Corner)) {
+        self.space
+            .choose(now, &self.motion, screen, free && !self.rest.in_jump(now));
+        if self.space.change == Some(Change::Corner) {
+            self.rest.reset();
             a = self.behavior.update(now, true, None);
+        } else if self.space.change == Some(Change::Away) {
+            self.rest.relocate();
         }
         if let Some((act, t)) = local {
             if act == Act::Fall {
@@ -162,10 +236,25 @@ impl Runtime {
         if self.motion.moving() && !a.striking() && phase != Phase::Grab && local.is_none() {
             (a.act, a.time) = stride(&self.motion.gait);
         }
-        let active = a.striking()
+        if free && !self.motion.gait.active && !self.motion.moving() && self.space.available() {
+            self.rest.select(
+                &mut a,
+                self.behavior.episode_start(),
+                &self.motion,
+                screen,
+                p,
+                &self.space,
+            );
+            if a.act == Act::Hunt {
+                self.rest.display(&mut self.motion, a.time);
+            }
+        }
+        let episode = matches!(a.act, Act::Hunt | Act::Groom | Act::Stretch | Act::Look);
+        let active = episode
+            || a.striking()
             || self.motion.gait.active
             || a.idle < 0.9
-            || (5.99..6.9).contains(&a.idle)
+            || (5.90..6.9).contains(&a.idle)
             || a.idle >= 35.;
         let rate = if a.striking() {
             90.
@@ -184,12 +273,21 @@ impl Runtime {
             &self.motion,
             a,
             self.reactions.head,
-            if self.asleep {
+            if self.asleep || episode {
                 1.
             } else {
                 1. - (-rate * dt).exp()
             },
         );
+        if a.act == Act::Hunt {
+            self.rest.step_back(
+                &mut self.pose,
+                &self.motion,
+                screen,
+                a.time,
+                self.model.shape.paws,
+            );
+        }
         self.pose.gaze = if a.act == Act::Watch {
             self.reactions.eyes
         } else {
@@ -198,11 +296,14 @@ impl Runtime {
         let blink = (now % 3.4) as f32 - 2.7;
         self.eye = (1. - ease(blink / 0.07) * ease((0.18 - blink) / 0.09))
             * (1. - ease((a.idle - 35.) / 0.27));
+        if a.act == Act::Look {
+            self.eye = 1. - ease((a.time - 1.96) / 0.08) * ease((2.15 - a.time) / 0.09);
+        }
         if a.act == Act::Pet {
             self.eye *= 1. - ease(a.time / 0.11) * ease((2. - a.time) / 0.12);
         }
         let period = if self.asleep {
-            0.25
+            SLEEP_POLL
         } else if active {
             1. / 60.
         } else {
@@ -270,7 +371,8 @@ mod tests {
         let mut r = runtime();
         for (time, act) in [
             (0., Act::Idle),
-            (6., Act::Sit),
+            (6., Act::Groom),
+            (10., Act::Sit),
             (35., Act::Nap),
             (36., Act::Nap),
         ] {

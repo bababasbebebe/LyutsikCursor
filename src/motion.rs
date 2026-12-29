@@ -91,6 +91,10 @@ pub struct Motion {
 }
 
 impl Motion {
+    pub(crate) fn plant(&mut self) {
+        self.root = V::xyz(self.x, -self.y / GROUND_Y, 0.);
+        self.lead = self.root;
+    }
     pub fn new(model: &Model) -> Self {
         let home = model.sample(Act::Idle, 0., false);
         let d = project(home.nose - home.tail_base, 0.);

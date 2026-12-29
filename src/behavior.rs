@@ -1,4 +1,5 @@
 //! Presentation-independent actions. Durations use seconds on the caller's monotonic clock.
+pub mod rest;
 pub mod space;
 use crate::{animation::Act, input::Button};
 
@@ -22,6 +23,9 @@ impl Action {
     }
 }
 impl Behavior {
+    pub fn episode_start(&self) -> f64 {
+        self.last_activity.unwrap_or_default() + 6.
+    }
     pub fn interrupt(&mut self) {
         self.strike = None;
     }
@@ -48,10 +52,10 @@ impl Behavior {
             }
             self.strike = None;
         }
-        let (act, time) = if idle >= 35. {
+        let (act, time) = if now >= *last + 35. {
             (Act::Nap, 1.65)
-        } else if idle >= 6. {
-            (Act::Sit, idle - 6.)
+        } else if now >= *last + 6. {
+            (Act::Sit, (now - (*last + 6.)) as f32)
         } else {
             (Act::Idle, idle)
         };

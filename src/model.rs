@@ -24,6 +24,7 @@ enum Part {
     Ear = 8,
     Tail = 9,
     Muzzle = 12,
+    Tongue = 13,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -64,6 +65,7 @@ impl Bone {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
+    pub tongue: Option<Bone>,
     pub gaze: V,
     pub bones: [Bone; COUNT],
     pub head: V,
@@ -78,6 +80,7 @@ impl Default for Frame {
     fn default() -> Self {
         Self {
             bones: [Bone::default(); COUNT],
+            tongue: None,
             gaze: V::default(),
             head: V::default(),
             f: V::default(),
@@ -136,6 +139,7 @@ impl Frame {
             return;
         }
         self.head = self.head.mix(other.head, weight);
+        self.tongue = other.tongue;
         self.f = self.f.mix(other.f, weight);
         self.l = self.l.mix(other.l, weight);
         self.u = self.u.mix(other.u, weight);
@@ -199,7 +203,21 @@ impl Model {
     ) -> Frame {
         let time = t.max(0.0);
         let mut p = Pose::sample(act, time, left);
+        // A sideways lean is a spine movement. Resizing the body along
+        // that displacement would drag the three grounded feet sideways.
+        let lean = if act == Act::Groom {
+            std::mem::take(&mut p.chest.y)
+        } else {
+            0.
+        };
         self.fit(&mut p);
+        p.chest.y += lean;
+        if act == Act::Look {
+            let face = ease((time - 0.12) / 0.38) * (1. - ease((time - 3.65) / 0.35));
+            let yaw = crate::motion::angle_difference(-std::f32::consts::FRAC_PI_2, look.x);
+            p.yaw += (yaw - p.yaw) * face;
+            p.pitch += (crate::render::GROUND_Y.asin() - p.pitch) * face;
+        }
         if p.tuck > 0. {
             p.yaw -= 0.74 * look.x * p.tuck;
             p.pitch -= 0.45 * look.y * p.tuck;
@@ -221,6 +239,21 @@ impl Model {
         };
         rig.body(self, &p);
         rig.face(self, &p);
+        if act == Act::Groom {
+            let lick = Pose::lick(time);
+            if lick > 0.01 {
+                let f = &mut rig.frame;
+                let mouth = f.head.with_w(0.) + (f.f * 15. - f.u * 11.) * self.head;
+                let tip = mouth + (f.f * 12. - f.u * 3.) * (self.head * lick);
+                f.tongue = Some(Bone::new(
+                    Part::Tongue,
+                    (mouth, 3.2 * self.head),
+                    (tip, 2.7 * self.head),
+                    f.u,
+                    0.5,
+                ));
+            }
+        }
         debug_assert_eq!(rig.next, LEGS);
         for i in 0..4 {
             rig.leg(self, &p, i);

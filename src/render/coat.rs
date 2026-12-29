@@ -165,6 +165,9 @@ impl Shader<'_> {
     pub fn shade(&self, mut p: V, z: Sample) -> V {
         let pal = self.palette;
         let body = &self.frame.bones[0];
+        if z.bone == self.frame.bones.len() {
+            return V::xyz(239., 113., 136.).mix(V::xyz(255., 168., 173.), z.t);
+        }
         let b = &self.frame.bones[z.bone];
         let center = b.a.mix(b.b, z.t);
         p.z = z.depth.max(center.z);

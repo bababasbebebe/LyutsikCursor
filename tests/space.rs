@@ -145,6 +145,17 @@ fn repeated_changes_and_nearest_neighbour() {
     }
     let dest = r.space.target().unwrap();
     assert!(dest.x > here.x && dest.y == here.y);
+    for i in 1..=7 * 60 {
+        let t = 30.4 + i as f64 / 60.;
+        let tick = r.step(t, P, S, None);
+        assert!(matches!(
+            tick.action.act,
+            Act::Sit | Act::Nap | Act::Walk | Act::Run
+        ));
+        if t >= 35. {
+            assert_eq!(tick.action.act, Act::Nap);
+        }
+    }
     println!("S02 nearest right dx={}", dest.x - here.x);
 }
 
@@ -169,6 +180,7 @@ fn no_corner_on_missing_samples_and_exact_timeout() {
     flood(&mut r, 2.1001);
     r.step(2.1001, P, S, None);
     assert_eq!(r.space.change, Some(Change::Corner));
+    r.force_episode(lyutsik::behavior::rest::Episode::Hunt);
     let target = r.space.target().unwrap();
     let mut arrived = None;
     for n in 1..=43 * 60 {
@@ -181,6 +193,15 @@ fn no_corner_on_missing_samples_and_exact_timeout() {
         }
         if let Some(at) = arrived {
             assert_eq!(target, root(&r));
+            if t - at < 6. {
+                assert_eq!(tick.action.act, Act::Idle);
+            }
+            if (6.0..7.0).contains(&(t - at)) {
+                assert_eq!(tick.action.act, Act::Groom);
+            }
+            if t - at >= 35. {
+                assert_eq!(tick.action.act, Act::Nap);
+            }
             if t - at >= 36.1 {
                 assert!(!tick.redraw);
             }

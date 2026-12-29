@@ -140,6 +140,10 @@ fn extreme_shapes_have_clear_borders_and_premultiplied_colour() {
             (Run, 0.12),
             (Sit, 2.),
             (Nap, 1.65),
+            (Hunt, 0.75),
+            (Groom, 1.75),
+            (Stretch, 1.15),
+            (Look, 2.),
             (BothPaws, 0.065),
             (Grab, 0.2),
             (

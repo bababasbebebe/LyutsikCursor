@@ -101,6 +101,16 @@ impl Space {
     pub fn available(&self) -> bool {
         !self.travelling() && self.blocked.is_none()
     }
+    pub(crate) fn can_hunt(&self, x: f32, y: f32, s: Screen, length: f32) -> bool {
+        let work = self.work.unwrap_or_else(|| bounds(s));
+        self.destination.is_none()
+            && self.line.is_none()
+            && self.available()
+            && x > work.left as f32 + length
+            && x < work.right as f32 - length
+            && y > work.top as f32 + length * 1.25
+            && y < work.bottom as f32 - length * 0.5
+    }
     pub fn observe(&mut self, now: f64, map: Option<Activity>) {
         self.activity = map.map(|m| (now, m));
         if map.is_none() {

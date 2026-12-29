@@ -37,7 +37,13 @@ fn faces_away_on_stop_seat_and_single_pixel_wake() {
         let bearing = sim.motion.angle;
         assert!(angle_difference(bearing, FRAC_PI_2).abs().to_degrees() < 1.);
         assert!(!sim.motion.moving());
-        for (t, act) in [(5., Act::Idle), (10., Act::Sit), (39., Act::Nap)] {
+        sim.force_episode(lyutsik::behavior::rest::Episode::Groom);
+        for (t, act) in [
+            (5., Act::Idle),
+            (10., Act::Groom),
+            (13., Act::Sit),
+            (39., Act::Nap),
+        ] {
             assert_eq!(sim.step(t, p, DESK, None).action.act, act);
             assert_eq!(sim.motion.angle, bearing);
         }
@@ -194,8 +200,10 @@ fn stationary_dpi_change_preserves_rest_and_redraws_sleep_once() {
         let mut sim = Runtime::new(model);
         sim.step(0., p, DESK, None);
         let start = (sim.motion.x, sim.motion.y, sim.motion.angle);
+        sim.force_episode(lyutsik::behavior::rest::Episode::Groom);
         for (t, k, act) in [
-            (7., 1.5, Act::Sit),
+            (7., 1.5, Act::Groom),
+            (11., 1.275, Act::Sit),
             (37., 1.5, Act::Nap),
             (39., 0.85, Act::Nap),
         ] {

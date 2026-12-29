@@ -113,7 +113,7 @@ impl Raster {
         self.rows.resize(h, (w, 0));
         let pad = 6. + 1.27 / scale;
         let step = scale.recip();
-        for (i, bone) in frame.bones.iter().enumerate() {
+        for (i, bone) in frame.bones.iter().chain(&frame.tongue).enumerate() {
             let (p, q, k) = (bone.a, bone.b, bone.up.w);
             let d = q - p;
             let x0 = ((view.x + (p.x - p.w).min(q.x - q.w) - pad) * scale) as usize;

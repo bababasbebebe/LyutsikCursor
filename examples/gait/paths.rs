@@ -33,7 +33,7 @@ impl Path {
 
     pub fn duration(self) -> u32 {
         match self {
-            Self::Straight(..) => 13,
+            Self::Straight(..) => 23,
             Self::Walk => 10,
             Self::Run | Self::Jump | Self::Seam(_) => 6,
             Self::Circle(_) | Self::Eight => 14,

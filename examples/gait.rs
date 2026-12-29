@@ -132,6 +132,7 @@ fn traces() -> io::Result<()> {
                                 Act::Walk => 1,
                                 Act::Run => 2,
                                 Act::Sit => 3,
+                                Act::Hunt | Act::Groom | Act::Stretch | Act::Look => 4,
                                 other => panic!("Unexpected action {other:?}"),
                             };
                             // Ground axes and exact translation error of the integer HWND origin.

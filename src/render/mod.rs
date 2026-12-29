@@ -47,6 +47,9 @@ impl Canvas {
             (RightPaw, 0.425),
             (BothPaws, 0.5),
             (Stretch, 1.1),
+            (Hunt, 1.5),
+            (Groom, 3.8),
+            (Look, 4.),
             (Grab, 1.),
             (Fall, 1.1),
             (Pet, 2.),
@@ -159,7 +162,7 @@ impl Painter {
         frame.f = camera(frame.f).unit();
         frame.l = camera(frame.l).unit();
         frame.u = camera(frame.u).unit();
-        for (i, b) in frame.bones.iter_mut().enumerate() {
+        for (i, b) in frame.bones.iter_mut().chain(&mut frame.tongue).enumerate() {
             if i == 0 {
                 for j in 0..=4 {
                     let p = b.a.mix(b.b, j as f32 * 0.25);

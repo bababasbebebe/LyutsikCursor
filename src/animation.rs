@@ -1,5 +1,6 @@
 //! Procedural joint targets from Home's pose.rs. X is forward, Y is the
 //! animal's left, Z is up. Body heading and camera projection happen later.
+use crate::behavior::rest::{impact, LAND, TAKEOFF};
 use crate::{
     behavior::Action,
     maths::{ease, V},
@@ -30,14 +31,44 @@ pub(crate) fn animate(
     blend: f32,
 ) {
     let gait = &motion.gait;
-    let next = model.articulate(
+    let mut next = model.articulate(
         action.act,
         action.time,
         motion.angle.cos() < 0.,
         gait.shoulders,
         gait.tail,
-        look,
+        if action.act == Act::Look {
+            V::xyz(motion.angle, 0., 0.)
+        } else {
+            look
+        },
     );
+    let t = action.time;
+    let left = motion.angle.cos() < 0.;
+    // Sample transitions from their endpoints, independent of frame rate.
+    let stand = match action.act {
+        Act::Look | Act::Groom => 1. - ease(t / 0.42),
+        Act::Stretch => 1. - ease(t / 1.1),
+        _ => 0.,
+    };
+    if stand > 0. {
+        next.blend(&model.sample(Act::Idle, 6., left), stand);
+    }
+    let sit = match action.act {
+        Act::Hunt => ease((t - 2.30) / 0.50),
+        Act::Stretch => ease((t - 1.85) / 1.05),
+        _ => 0.,
+    };
+    if sit > 0. {
+        next.blend(&model.sample(Act::Sit, 0., left), sit);
+    }
+    if action.act == Act::Hunt {
+        let i = usize::from(!left);
+        let swing = ease((t - 1.) / 0.16) * (1. - ease((t - 1.16) / 0.18));
+        let hit = ease((t - 1.16) / 0.18) * (1. - ease((t - 1.39) / 0.23));
+        let heel = next.paw(i).mix(impact(motion.angle), hit) + V::xyz(2., 0., 26.) * swing;
+        next.place_paw(i, heel, 0., model.shape.paws);
+    }
     frame.blend(&next, blend);
     if action.act == Act::Grab {
         motion.contact(frame, model.shape.paws);
@@ -54,6 +85,10 @@ pub(crate) fn animate(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
+    Hunt,
+    Land,
+    Groom,
+    Look,
     Idle,
     Sit,
     Nap,
@@ -230,6 +265,50 @@ impl Pose {
         self.tail_wave = 0.0;
     }
 
+    fn pounce(&mut self, t: f32) {
+        let crouch = ease(t / 0.38) * (1. - ease((t - 0.44) / 0.16));
+        let push = ease((t - 0.44) / 0.16) * (1. - ease((t - TAKEOFF) / 0.16));
+        let u = ((t - TAKEOFF) / (LAND - TAKEOFF)).clamp(0., 1.);
+        let flight = 4. * u * (1. - u);
+        let sink = ease((t - 0.83) / 0.12) * (1. - ease((t - 0.95) / 0.23));
+        self.lift = 27. * flight;
+        self.hip.z += 4. * push - 6. * crouch - 5. * sink;
+        self.chest.z += 7. * push - 12. * crouch - 10. * sink;
+        self.head.z += 4. * push - 14. * crouch - 12. * sink;
+        self.pitch -= 0.42 * (crouch + flight + sink);
+        self.ear_back = crouch + flight;
+        self.tail_up -= 0.62 * flight + 0.38 * crouch;
+        for foot in &mut self.feet[..2] {
+            foot.z += 9. * push;
+            foot.x += 10. * flight;
+        }
+        for foot in &mut self.feet[2..] {
+            foot.x -= 8. * flight;
+            foot.z += 3. * flight;
+        }
+    }
+
+    fn groom(&mut self, t: f32, side: f32) {
+        self.sit(t, side);
+        let raised = ease((t - 0.5) / 0.5) * (1. - ease((t - 3.25) / 0.45));
+        let bow = ease((t - 1.) / 0.5) * (1. - ease((t - 3.) / 0.38));
+        let foot = &mut self.feet[if side > 0. { 2 } else { 3 }];
+        *foot = foot.mix(V::xyz(-21., 16. * side, 54.), raised);
+        let lick = Self::lick(t);
+        self.chest.y += side * 3. * bow;
+        self.head = self.head.mix(V::xyz(7., 21. * side, 53. - 2. * lick), bow);
+        self.yaw += side * 1.90 * bow;
+        self.pitch -= bow * (0.60 + 0.10 * lick);
+        self.roll = side * 0.18 * bow;
+    }
+    pub(crate) fn lick(t: f32) -> f32 {
+        if (1.5..3.).contains(&t) {
+            ((t - 1.5) * TAU).sin().powi(2)
+        } else {
+            0.
+        }
+    }
+
     fn stretch(&mut self, t: f32) {
         self.hip = V::xyz(-14.0, 0.0, 37.0);
         self.chest = V::xyz(15.0, 0.0, 19.0);
@@ -344,6 +423,9 @@ impl Pose {
                 p.yaw = side * 0.25;
             }
             Act::Sit => p.sit(t, side),
+            Act::Look => p.sit(t, side),
+            Act::Groom => p.groom(t, side),
+            Act::Hunt | Act::Land => p.pounce(t),
             Act::Nap => p.nap(side),
             Act::Walk => p.walk((t * WALK_HZ).fract()),
             Act::Run => p.run((t * RUN_HZ).fract()),
