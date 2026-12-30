@@ -14,6 +14,16 @@ struct Request {
 /// One bit per reduced sample. Mark any cell touched by the overlay
 /// (including its shadow) even when the compositor includes layered windows.
 type Mask = [u16; GRID * GRID];
+
+// Two means from different subsets of a textured cell are incomparable.
+// In particular the moving silhouette can otherwise trigger its own retreat.
+fn stable_cells(values: &mut [u32; GRID * GRID], before: &Mask, current: &Mask) {
+    for (i, value) in values.iter_mut().enumerate() {
+        if before[i] != current[i] {
+            *value = u32::MAX;
+        }
+    }
+}
 fn mask(dib: &mut Surface, origin: POINT, area: Rect) -> Mask {
     let (w, h) = (area.right - area.left, area.bottom - area.top);
     let mut mask = [0; GRID * GRID];
@@ -57,6 +67,7 @@ impl Worker {
                 let mut history = History::default();
                 let start = Instant::now();
                 let mut epoch = 0;
+                let mut previous = [0; GRID * GRID];
                 let mut surface = None;
                 loop {
                     use std::sync::mpsc::RecvTimeoutError::*;
@@ -86,7 +97,9 @@ impl Worker {
                     let data = surface
                         .as_mut()
                         .and_then(|dib| sample(dib, q.area, &q.mask));
-                    let map = if let Some(values) = data {
+                    let map = if let Some(mut values) = data {
+                        stable_cells(&mut values, &previous, &q.mask);
+                        previous = q.mask;
                         history.observe(start.elapsed().as_secs_f64(), q.area, &values)
                     } else {
                         history = History::default();
@@ -156,6 +169,26 @@ fn sample(dib: &mut Surface, area: Rect, mask: &Mask) -> Option<[u32; GRID * GRI
         }
         pixels.fill(0);
         (ok && flushed).then_some(values)
+    }
+}
+
+#[test]
+fn shifting_silhouette_is_not_background_motion() {
+    let mut history = History::default();
+    let area = Rect::new(0, 0, 480, 480);
+    let mut previous = [0; GRID * GRID];
+    for i in 0..8 {
+        let mut current = [0; GRID * GRID];
+        current[..GRID].fill(1 << (i % 3));
+        let mut values = [if i % 2 == 0 { 0 } else { 0xffffff }; GRID * GRID];
+        stable_cells(&mut values, &previous, &current);
+        previous = current;
+        if let Some(map) = history.observe(i as f64 * 0.1, area, &values) {
+            assert_eq!(map.rows[0], 0);
+            if i >= 2 {
+                assert_ne!(map.rows[1], 0);
+            }
+        }
     }
 }
 

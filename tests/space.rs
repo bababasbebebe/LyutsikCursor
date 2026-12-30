@@ -244,6 +244,10 @@ fn typing_survives_trip_but_expires_in_transit() {
             if tick.dance_ready {
                 ready.push(i);
             }
+            assert_eq!(
+                tick.action.act == Act::Dance,
+                continuous && arrived.is_some()
+            );
         }
         let end = arrived.unwrap();
         println!("S04 continuous={continuous} arrival_frame={end} ready={ready:?}");

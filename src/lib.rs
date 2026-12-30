@@ -2,6 +2,8 @@
 pub mod animation;
 pub mod behavior;
 pub mod context;
+pub(crate) mod dance;
+pub mod effects;
 pub mod input;
 pub mod maths;
 pub mod model;

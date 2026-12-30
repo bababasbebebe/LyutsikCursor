@@ -51,6 +51,8 @@ impl Canvas {
             (Groom, 3.8),
             (Look, 4.),
             (Grab, 1.),
+            (Lick, 1.),
+            (Dance, 5.4),
             (Fall, 1.1),
             (Pet, 2.),
             (
@@ -61,8 +63,9 @@ impl Canvas {
                 1.,
             ),
         ] {
-            for i in 0..=24 {
-                let frame = model.sample(act, period * i as f32 / 24., false);
+            let steps = if act == Dance { 162 } else { 24 };
+            for i in 0..=steps {
+                let frame = model.sample(act, period * i as f32 / steps as f32, false);
                 for b in &frame.bones {
                     for p in [b.a, b.b] {
                         let r = (p.x * p.x + p.y * p.y).sqrt();

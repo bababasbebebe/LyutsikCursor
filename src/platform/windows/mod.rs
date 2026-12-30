@@ -8,6 +8,7 @@ mod surface;
 #[cfg(test)]
 mod tests;
 mod text;
+mod trail;
 mod tray;
 
 use lyutsik::profile::Profile;

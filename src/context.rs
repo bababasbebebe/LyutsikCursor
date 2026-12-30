@@ -142,19 +142,30 @@ impl History {
 
 #[derive(Default)]
 pub(crate) struct Series {
-    times: Option<(f64, f64)>,
+    times: Option<(u64, u64)>,
     due: bool,
     started: bool,
 }
 impl Series {
+    pub fn running(&self) -> bool {
+        self.started
+    }
     pub fn tick(&mut self, now: f64, reset: bool, typing: bool) {
-        if reset || self.times.is_some_and(|(_, last)| now > last + 1.) {
+        // Compare timestamps in integral nanoseconds. For example, 4.001
+        // rounds above 3.001 + 1.0 in binary floating point.
+        const SECOND: u64 = 1_000_000_000;
+        let now = (now * SECOND as f64).round() as u64;
+        if reset
+            || self
+                .times
+                .is_some_and(|(_, last)| now.saturating_sub(last) > SECOND)
+        {
             *self = Self::default();
         }
         if typing {
             let (start, last) = self.times.get_or_insert((now, now));
             *last = now;
-            self.due |= now >= *start + 5.;
+            self.due |= now.saturating_sub(*start) >= 5 * SECOND;
         }
     }
     pub fn ready(&mut self, free: bool) -> bool {

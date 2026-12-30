@@ -82,6 +82,10 @@ pub struct Motion {
     quiet: f32,
     reach: f32,
     grip: V,
+    tongue: V,
+    // Amount of neck tilt and signed turn along the top row. Use the
+    // same weights for the jaw and the projected contact point.
+    pub(crate) lick_view: V,
     velocity: V,
     omega: f32,
     screen: Option<Screen>,
@@ -111,6 +115,9 @@ impl Motion {
             quiet: 0.,
             reach: home.nose.x,
             grip: model.sample(Act::Grab, 0., false).paw(0),
+            tongue: model.sample(Act::Lick, 0., false).mouth()
+                + V::xyz(0.045, 0., -0.105) * d.x.hypot(d.y),
+            lick_view: V::default(),
             velocity: V::default(),
             omega: 0.,
             screen: None,
@@ -165,15 +172,44 @@ impl Motion {
 
     /// Pull the body by the projected midpoint of the heels. Limit chase
     /// speed even if the pointer jumps across the whole virtual desktop.
-    pub(crate) fn tow(&mut self, dt: f32, p: Pointer, s: Screen) {
+    pub(crate) fn tow(&mut self, dt: f32, p: Pointer, s: Screen, lick: bool) {
         if self.screen_changed(s) {
             self.set_screen(p, s);
         }
-        let moving = self.last.replace(p) != Some(p);
-        let target = ground(p) - V::xyz(0., self.grip.z * 0.9075 * s.scale / GROUND_Y, 0.);
-        let offset = target - self.root;
+        let last = self.last.replace(p);
+        let moving = last != Some(p);
+        let grip = if lick { self.tongue } else { self.grip };
+        let target = ground(p) - V::xyz(0., grip.z * 0.9075 * s.scale / GROUND_Y, 0.);
+        let mut offset = target - self.root;
         let size = self.length * s.scale;
-        let turn = if moving && norm(offset) > size * 0.16 {
+        let mut steer = moving;
+        let mut top = 0.;
+        if lick {
+            // Sidestep along the selection, keeping the body off the wet
+            // line. Pull by the pointer displacement rotated towards the
+            // viewer, leaving the mouth constraint itself unchanged.
+            let step = ground(p) - ground(last.unwrap_or(p));
+            let side = if step.x < 0. { -1. } else { 1. };
+            offset += V::xyz(
+                0.32 * step.x + side * 0.95 * step.y,
+                0.32 * step.y - 0.95 * step.x.abs(),
+                0.,
+            ) - step;
+            // Near a screen edge turn the muzzle outwards so the body
+            // stays on the desktop even when the pointer stops there.
+            let edge = target - s.contain(target, size);
+            offset += edge;
+            steer |= edge.dot(edge) > 0.;
+            if edge.y > 0. {
+                // Approaching the top row head-on hides the tongue behind
+                // the skull. Keep the muzzle in profile and reach forward
+                // along the row instead of dipping below the chin.
+                top = ease(edge.y * GROUND_Y / (0.52 * size));
+                let side = if edge.x == 0. { self.aim.x } else { edge.x };
+                offset = offset.mix(V::xyz(0.70_f32.copysign(side), 0.72, 0.) * size, top);
+            }
+        }
+        let turn = if steer && norm(offset) > size * 0.16 {
             let yaw = angle_difference(offset.y.atan2(offset.x), self.angle);
             (yaw * 12.).clamp(-5., 5.) * dt
         } else {
@@ -182,13 +218,20 @@ impl Motion {
         self.angle = angle_difference(self.angle + turn, 0.);
         self.omega = turn / dt;
         self.aim = direction(self.angle);
-        let goal = s.contain(target - self.aim * (self.grip.x * s.scale), size);
+        // The usual resting margin would put the top text rows permanently
+        // out of reach. Allow the pivot up to the edge during contact only.
+        let margin = if lick { 0. } else { size };
+        let face = (self.aim.x * 1.45).clamp(-1., 1.) * top;
+        self.lick_view = V::xyz(top, face, 0.);
+        let reach = V::xyz(0.11 * face, 0.24 * top / GROUND_Y, 0.) * size;
+        let goal = s.contain(target - self.aim * (grip.x * s.scale) - reach, margin);
         let delta = goal - self.root;
         let distance = norm(delta);
         let shift = if distance < 0.03 {
             delta
         } else {
-            delta * (1. - (-dt * 30.).exp()).min(TOP_SPEED * size * dt / distance)
+            let weight = if lick { 1. } else { 1. - (-dt * 30.).exp() };
+            delta * weight.min(TOP_SPEED * size * dt / distance)
         };
         self.root += shift;
         self.velocity = shift * (size * dt).recip();

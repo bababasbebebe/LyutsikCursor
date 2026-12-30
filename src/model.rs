@@ -93,6 +93,52 @@ impl Default for Frame {
 }
 
 impl Frame {
+    pub(crate) fn mouth(&self) -> V {
+        self.head.with_w(0.) + (self.f * 15. - self.u * 11.) * (self.head.w / 19.)
+    }
+
+    /// Constrain the tip in the image plane. Retain the depth of a forward
+    /// stroke only to the extent allowed by the remaining tongue length.
+    pub(crate) fn lick(&mut self, angle: f32, target: V, length: f32) -> bool {
+        use crate::render::{project, GROUND_Y};
+        let mouth = self.mouth();
+        let stroke = V::xyz(0.045, 0., -0.105) * length;
+        let miss = target - project(mouth, angle);
+        // The camera uses rounded coefficients. Invert the projected
+        // vertical axis with its actual squared length.
+        let norm2 = GROUND_Y * GROUND_Y + 0.9075 * 0.9075;
+        let dy = miss.y / norm2;
+        let (sn, cs) = angle.sin_cos();
+        let plane = V::xyz(
+            cs * miss.x + sn * dy * GROUND_Y,
+            -sn * miss.x + cs * dy * GROUND_Y,
+            0.9075 * dy,
+        );
+        let depth = V::xyz(-sn * 0.9075, -cs * 0.9075, GROUND_Y) * norm2.sqrt().recip();
+        let radius = (self.head.w * 0.15).min(0.024 * length);
+        let limit = length * 0.20 - 2. * radius;
+        let distance2 = plane.dot(plane);
+        let slack = limit * limit - distance2;
+        let tip = if slack < 0. {
+            // A distant target may still be above or behind the head.
+            // Keep the tongue at the lips until the muzzle catches up.
+            let distance = distance2.sqrt();
+            let tucked = (self.f - self.u) * (0.035 * length);
+            let out = plane * (limit / distance);
+            mouth + out.mix(tucked, ease((distance - limit) / (0.08 * length)))
+        } else {
+            let room = slack.sqrt();
+            mouth + plane + depth * stroke.dot(depth).clamp(-room, room)
+        };
+        self.tongue = Some(Bone::new(
+            Part::Tongue,
+            (mouth, radius),
+            (tip, radius * 0.9),
+            self.u,
+            0.5,
+        ));
+        slack >= 0.
+    }
     pub fn shoulder(&self, index: usize) -> V {
         self.bones[LEGS + index * LEG_BONES].a
     }
@@ -202,6 +248,9 @@ impl Model {
         look: V,
     ) -> Frame {
         let time = t.max(0.0);
+        if act == Act::Dance {
+            return crate::dance::pose(self, time, look.x);
+        }
         let mut p = Pose::sample(act, time, left);
         // A sideways lean is a spine movement. Resizing the body along
         // that displacement would drag the three grounded feet sideways.
@@ -212,6 +261,14 @@ impl Model {
         };
         self.fit(&mut p);
         p.chest.y += lean;
+        if act == Act::Lick {
+            // Look along the top row while the shoulders remain oblique.
+            p.yaw -= 0.98 * look.y;
+            p.pitch += 0.78 * look.x;
+            p.roll -= 0.43 * look.y;
+            p.ear_back += 0.75 * look.x;
+            p.tail_up -= 0.85 * look.x;
+        }
         if act == Act::Look {
             let face = ease((time - 0.12) / 0.38) * (1. - ease((time - 3.65) / 0.35));
             let yaw = crate::motion::angle_difference(-std::f32::consts::FRAC_PI_2, look.x);
@@ -233,17 +290,26 @@ impl Model {
             p.tail_side += 0.74 * tail;
             p.tail_side_curl += 0.10 * tail;
         }
+        self.assemble(p, time, act == Act::Groom)
+    }
+
+    pub(crate) fn rig(&self, mut p: Pose, time: f32) -> Frame {
+        self.fit(&mut p);
+        self.assemble(p, time, false)
+    }
+
+    fn assemble(&self, p: Pose, time: f32, groom: bool) -> Frame {
         let mut rig = Rig {
             frame: Frame::default(),
             next: 0,
         };
         rig.body(self, &p);
         rig.face(self, &p);
-        if act == Act::Groom {
+        if groom {
             let lick = Pose::lick(time);
             if lick > 0.01 {
                 let f = &mut rig.frame;
-                let mouth = f.head.with_w(0.) + (f.f * 15. - f.u * 11.) * self.head;
+                let mouth = f.mouth();
                 let tip = mouth + (f.f * 12. - f.u * 3.) * (self.head * lick);
                 f.tongue = Some(Bone::new(
                     Part::Tongue,

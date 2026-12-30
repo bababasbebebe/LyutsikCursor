@@ -3,12 +3,13 @@ use crate::{
     animation::{animate, stride, Act},
     behavior::{
         rest::{Episode, Rest},
+        routine::Routine,
         space::{Change, Space},
         Action, Behavior,
     },
     context::Series,
     input::{Button, Input, Phase, Pointer},
-    maths::ease,
+    maths::{ease, V},
     model::{Frame, Model},
     motion::{Motion, Screen},
     reactions::Reactions,
@@ -19,13 +20,16 @@ use crate::{
 const SLEEP_POLL: f64 = 1. / 40.;
 
 pub struct Runtime {
+    pub trail: crate::effects::Trail,
     model: Model,
     behavior: Behavior,
     rest: Rest,
     reactions: Reactions,
     series: Series,
+    routine: Routine,
     pub space: Space,
     last: Option<f64>,
+    licking: Option<f64>,
     asleep: bool,
     pub pose: Frame,
     pub motion: Motion,
@@ -46,14 +50,17 @@ impl Runtime {
     pub fn new(model: Model) -> Self {
         let motion = Motion::new(&model);
         Self {
+            trail: Default::default(),
             space: Space::new(&model, motion.length),
             series: Series::default(),
+            routine: Routine::default(),
             model,
             behavior: Behavior::default(),
             rest: Rest::default(),
             reactions: Reactions::default(),
             motion,
             last: None,
+            licking: None,
             pose: Frame::default(),
             eye: 1.,
             asleep: false,
@@ -78,6 +85,13 @@ impl Runtime {
 
     pub fn tick(&mut self, now: f64, p: Pointer, screen: Screen, mut input: Input) -> Tick {
         let travel = self.motion.last.is_some_and(|last| last != p) || input.travelled;
+        if input.field_changed || input.phase == Phase::Cancel || self.motion.screen_changed(screen)
+        {
+            self.trail = Default::default();
+        }
+        if input.phase != Phase::Lick {
+            self.licking = None;
+        }
         let activity = travel
             || input.caret.is_some()
             || input.typing
@@ -216,9 +230,13 @@ impl Runtime {
                 self.motion.hold(p, screen);
             }
             (a.act, a.time, a.idle) = (act, t, 0.);
-        } else if phase == Phase::Grab {
-            self.motion.tow(dt, p, screen);
-            (a.act, a.time) = (Act::Grab, self.motion.gait.phase);
+        } else if dragging {
+            self.motion.tow(dt, p, screen, phase == Phase::Lick);
+            (a.act, a.time) = if phase == Phase::Lick {
+                (Act::Lick, (now - *self.licking.get_or_insert(now)) as f32)
+            } else {
+                (Act::Grab, self.motion.gait.phase)
+            };
         } else {
             if let Some(point) = self.space.target() {
                 self.motion.route(point);
@@ -230,13 +248,16 @@ impl Runtime {
         if free {
             self.space.settle(now, &self.motion, screen);
         }
-        let dance_ready = self.series.ready(
-            free && self.space.available() && !self.motion.moving() && !self.motion.gait.active,
-        );
-        if self.motion.moving() && !a.striking() && phase != Phase::Grab && local.is_none() {
+        let settled =
+            free && self.space.available() && !self.motion.moving() && !self.motion.gait.active;
+        if busy || local.is_some() {
+            self.series = Series::default();
+        }
+        let dance_ready = self.series.ready(settled);
+        if self.motion.moving() && !a.striking() && !dragging && local.is_none() {
             (a.act, a.time) = stride(&self.motion.gait);
         }
-        if free && !self.motion.gait.active && !self.motion.moving() && self.space.available() {
+        if settled {
             self.rest.select(
                 &mut a,
                 self.behavior.episode_start(),
@@ -249,8 +270,13 @@ impl Runtime {
                 self.rest.display(&mut self.motion, a.time);
             }
         }
+        let weight = self
+            .routine
+            .update(now, settled && self.series.running(), free, &mut a);
         let episode = matches!(a.act, Act::Hunt | Act::Groom | Act::Stretch | Act::Look);
         let active = episode
+            || weight.is_some()
+            || !self.trail.is_empty()
             || a.striking()
             || self.motion.gait.active
             || a.idle < 0.9
@@ -273,12 +299,23 @@ impl Runtime {
             &self.motion,
             a,
             self.reactions.head,
-            if self.asleep || episode {
-                1.
-            } else {
-                1. - (-rate * dt).exp()
-            },
+            weight.unwrap_or_else(|| {
+                if self.asleep || episode {
+                    1.
+                } else {
+                    1. - (-rate * dt).exp()
+                }
+            }),
         );
+        let contact = if a.act == Act::Lick {
+            let m = &self.motion;
+            let target = V::xyz(p.x as f32 - m.x, m.y - p.y as f32, 0.) * screen.scale.recip();
+            self.pose.lick(m.angle, target, m.length).then_some(p)
+        } else {
+            None
+        };
+        self.trail
+            .update(now, contact, self.motion.length * screen.scale);
         if a.act == Act::Hunt {
             self.rest.step_back(
                 &mut self.pose,

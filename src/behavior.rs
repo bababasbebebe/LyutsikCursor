@@ -1,5 +1,6 @@
 //! Presentation-independent actions. Durations use seconds on the caller's monotonic clock.
 pub mod rest;
+pub(crate) mod routine;
 pub mod space;
 use crate::{animation::Act, input::Button};
 

@@ -12,6 +12,7 @@ use surface::Surface;
 
 pub struct Overlay {
     scanner: background::Scanner,
+    tiles: trail::Tiles,
     work: lyutsik::context::Rect,
     window: HWND,
     monitor: HMONITOR,
@@ -35,6 +36,7 @@ impl Overlay {
         let canvas = Canvas::for_model(&model);
         Self {
             scanner: background::Scanner::default(),
+            tiles: trail::Tiles::default(),
             work: Default::default(),
             window,
             monitor: null_mut(),
@@ -55,6 +57,7 @@ impl Overlay {
 
     fn hide(&mut self, mouse: &mut Mouse) {
         self.scanner = background::Scanner::default();
+        self.tiles = trail::Tiles::default();
         if self.showing {
             unsafe {
                 ShowWindow(self.window, SW_HIDE);
@@ -149,13 +152,18 @@ impl Overlay {
             mouse.prime();
         }
         let area = self.sim.space.area(&self.sim.motion, s);
-        self.scanner.update(
-            now,
-            area,
-            &mut self.sim.space,
-            self.dib.as_mut(),
-            self.origin,
-        );
+        if self.sim.trail.is_empty() {
+            self.scanner.update(
+                now,
+                area,
+                &mut self.sim.space,
+                self.dib.as_mut(),
+                self.origin,
+            );
+        } else {
+            // Avoid measuring motion from our own fading tiles.
+            self.scanner.reset();
+        }
         let act = event.action.act;
         if event.redraw && !self.submit(s.scale) {
             self.hide(mouse);
@@ -200,9 +208,11 @@ impl Overlay {
                     && IsWindowVisible(self.window) != 0
             };
             if !self.showing {
+                self.sim = Runtime::new(self.model);
                 return (0.5, act);
             }
         }
+        self.tiles.present(self.window, &self.sim.trail);
         (mouse.deadline(event.period), act)
     }
     fn clear_surface(&mut self) {

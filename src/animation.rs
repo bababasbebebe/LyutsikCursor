@@ -37,10 +37,10 @@ pub(crate) fn animate(
         motion.angle.cos() < 0.,
         gait.shoulders,
         gait.tail,
-        if action.act == Act::Look {
-            V::xyz(motion.angle, 0., 0.)
-        } else {
-            look
+        match action.act {
+            Act::Look | Act::Dance => V::xyz(motion.angle, 0., 0.),
+            Act::Lick => motion.lick_view,
+            _ => look,
         },
     );
     let t = action.time;
@@ -73,7 +73,12 @@ pub(crate) fn animate(
     if action.act == Act::Grab {
         motion.contact(frame, model.shape.paws);
     }
-    if gait.active && matches!(action.act, Act::Idle | Act::Walk | Act::Run | Act::Grab) {
+    if gait.active
+        && matches!(
+            action.act,
+            Act::Idle | Act::Walk | Act::Run | Act::Grab | Act::Lick
+        )
+    {
         for (i, foot) in gait.feet.iter().enumerate() {
             if action.act == Act::Grab && i < 2 {
                 continue;
@@ -99,6 +104,9 @@ pub enum Act {
     BothPaws,
     Stretch,
     Grab,
+    Lick,
+    Dance,
+    Recover,
     Fall,
     Watch,
     Rise,
@@ -131,7 +139,7 @@ pub(crate) struct Pose {
 }
 
 impl Pose {
-    fn rest() -> Self {
+    pub(crate) fn rest() -> Self {
         Self {
             hip: V::xyz(-17.0, 0.0, 33.0),
             chest: V::xyz(11.0, 0.0, 34.0),
@@ -421,6 +429,24 @@ impl Pose {
             Act::Idle => {
                 p.breathe(t);
                 p.yaw = side * 0.25;
+            }
+            Act::Dance => unreachable!("dance uses a heading-aware rig"),
+            Act::Recover => {
+                let dip = 1. - ease((t - 0.16) / 0.14);
+                p.chest.z -= 10. * dip;
+                p.hip.z -= 6. * dip;
+                p.head.z -= 16. * dip;
+                p.pitch -= 0.5 * dip;
+                p.tail_up -= 0.4 * dip;
+                p.yaw = side * 0.25;
+            }
+            Act::Lick => {
+                let wave = (t * 12.).sin();
+                p.chest.z = 23.;
+                p.head = V::xyz(28., 0., 35. + wave);
+                p.pitch = -0.46 + 0.04 * wave;
+                p.ear_back = 0.25;
+                p.tail_side = 0.22 * wave;
             }
             Act::Sit => p.sit(t, side),
             Act::Look => p.sit(t, side),

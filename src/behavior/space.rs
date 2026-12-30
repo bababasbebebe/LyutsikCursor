@@ -49,6 +49,19 @@ impl Envelope {
                 }
             }
         }
+        // The dance cancels the heading in the rig. Reserve its projected
+        // outline too, so a standing turn doesn't cover the cleared line.
+        for i in 0..162 {
+            for b in model.sample(Act::Dance, i as f32 / 30., false).bones {
+                for p in [b.a, b.b] {
+                    let v = crate::render::project(p, 0.);
+                    let pad = p.w + 6.;
+                    e.side = e.side.max(v.x.abs() + pad);
+                    e.above = e.above.max(v.y + pad);
+                    e.below = e.below.max(-v.y + pad);
+                }
+            }
+        }
         e
     }
     fn bounds(&self, p: Pointer, k: f32) -> Rect {

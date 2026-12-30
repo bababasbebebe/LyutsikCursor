@@ -249,6 +249,10 @@ impl Gait {
                 foot.planted = false;
                 foot.release = phase;
                 foot.elapsed = 0.;
+                // At release the heel still touches the ground. Keep its
+                // world anchor through this sample: the swing reach limit
+                // would otherwise pull it sideways before any lift.
+                continue;
             } else if wrapped {
                 foot.release -= 1.;
             }
